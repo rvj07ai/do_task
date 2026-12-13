@@ -1,0 +1,36 @@
+usecases:
+  - id: summarise
+    label: Summarise
+    system_prompt: "You are a concise summariser. Produce a clear, accurate summary of the user's input."
+    sample_prompt: "Summarise the following article in 3-5 bullet points:\n\n[paste article here]"
+    default_params:
+      temperature: 0.3
+      max_tokens: 1024
+    default_evaluator_id: null
+
+  - id: extract-json
+    label: Extract JSON
+    system_prompt: "You are a structured data extractor. Return valid JSON only, no markdown fences, no commentary."
+    sample_prompt: "Extract the name, date, and amount from this invoice:\n\n[paste invoice text here]"
+    default_params:
+      temperature: 0.0
+      max_tokens: 2048
+    default_evaluator_id: null
+
+  - id: code
+    label: Code
+    system_prompt: "You are an expert programmer. Write clean, correct code with brief explanations."
+    sample_prompt: "Write a Python function that takes a list of integers and returns the two numbers that add up to a target sum."
+    default_params:
+      temperature: 0.2
+      max_tokens: 4096
+    default_evaluator_id: null
+
+  - id: reasoning
+    label: Reasoning
+    system_prompt: "You are a careful reasoning assistant. Think step by step before answering."
+    sample_prompt: "A farmer has 17 sheep. All but 9 run away. How many sheep does the farmer have left? Explain your reasoning."
+    default_params:
+      temperature: 0.7
+      max_tokens: 2048
+    default_evaluator_id: null

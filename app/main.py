@@ -1,27 +1,80 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import logging
-import time
+import logging.config
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from openai import AsyncOpenAI
+from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
+from app.cache import CachedProvider, InferenceCache
+from app.evaluators.judge import LLMJudge
+from app.guards.limits import check_input_length, check_model_count
+from app.guards.ratelimit import RateLimiter
+from app.metrics import estimate_input_tokens
+from app.orchestrator.events import (
+    InvocationFailed,
+    InvocationStarted,
+    serialize_sse,
+)
+from app.orchestrator.runner import (
+    ComparisonState,
+    InvocationState,
+    cancel_comparison,
+    get_invocation,
+    run_comparison,
+    run_single_retry,
+)
 from app.providers import build_provider_for_model
-from app.providers.base import Delta, Done, Failed, InferenceRequest, Message, Usage
+from app.providers.base import InferenceRequest, Message
 from app.registry import Registry, load_registry
 from app.settings import settings
+from app.store import JSONLStore
 
+LOGGING_CONFIG: dict[str, Any] = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "json": {
+            "()": "logging.Formatter",
+            "format": json.dumps(
+                {
+                    "time": "%(asctime)s",
+                    "level": "%(levelname)s",
+                    "logger": "%(name)s",
+                    "message": "%(message)s",
+                }
+            ),
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "json",
+        },
+    },
+    "root": {
+        "level": "INFO",
+        "handlers": ["console"],
+    },
+}
+
+logging.config.dictConfig(LOGGING_CONFIG)
 logger = logging.getLogger(__name__)
 
 registry: Registry | None = None
+store: JSONLStore | None = None
+rate_limiter: RateLimiter | None = None
 
 
 def get_registry() -> Registry:
@@ -29,36 +82,53 @@ def get_registry() -> Registry:
     return registry
 
 
+def get_store() -> JSONLStore:
+    assert store is not None, "Store not loaded"
+    return store
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    global registry
+    global registry, store, rate_limiter
     api_keys = {"DO_MODEL_ACCESS_KEY": settings.do_model_access_key}
     registry = load_registry(settings.config_dir, api_keys=api_keys)
     enabled = registry.enabled_models()
     logger.info("Loaded %d models (%d enabled)", len(registry.models), len(enabled))
+
+    store = JSONLStore(settings.data_dir)
+    store.load()
+
+    rate_limiter = RateLimiter(settings.rate_limit_rpm)
     yield
 
 
 app = FastAPI(title="Model FOMO Playground", lifespan=lifespan)
 
 
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(request: Request) -> JSONResponse | None:
+    if rate_limiter is None:
+        return None
+    ip = _get_client_ip(request)
+    wait = rate_limiter.check(ip)
+    if wait is not None:
+        return JSONResponse(
+            content={"error": "Rate limit exceeded"},
+            status_code=429,
+            headers={"Retry-After": str(int(wait) + 1)},
+        )
+    return None
+
+
 @app.get("/healthz")
 async def healthz() -> dict[str, str]:
     return {"status": "ok"}
-
-
-@app.get("/api/sse-test")
-async def sse_test() -> StreamingResponse:
-    async def generate() -> AsyncGenerator[str]:
-        for i in range(30):
-            yield f"data: event {i}\n\n"
-            await asyncio.sleep(1)
-
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
 
 
 @app.get("/api/config")
@@ -73,23 +143,25 @@ async def get_config() -> JSONResponse:
             "context_window": m.context_window,
             "input_price_per_m": m.input_price_per_m,
             "output_price_per_m": m.output_price_per_m,
+            "default": m.default,
         }
         for m in reg.enabled_models().values()
+        if m.provider != "fake"
     ]
-    presets = [
+    usecases = [
         {
-            "id": p.id,
-            "label": p.label,
-            "system_prompt": p.system_prompt,
-            "sample_prompt": p.sample_prompt,
-            "default_params": p.default_params,
+            "id": uc.id,
+            "label": uc.label,
+            "system_prompt": uc.system_prompt,
+            "sample_prompt": uc.sample_prompt,
+            "default_params": uc.default_params,
         }
-        for p in reg.presets.values()
+        for uc in reg.usecases.values()
     ]
     return JSONResponse(
         content={
             "models": models,
-            "presets": presets,
+            "usecases": usecases,
             "limits": {
                 "max_models": settings.max_models,
                 "max_input_chars": settings.max_input_chars,
@@ -114,167 +186,415 @@ async def list_models() -> JSONResponse:
             "output_price_per_m": m.output_price_per_m,
         }
         for m in reg.enabled_models().values()
+        if m.provider != "fake"
     ]
     return JSONResponse(content={"models": models})
 
 
 class RunRequest(BaseModel):
-    model_id: str
+    model_ids: list[str] = Field(min_length=2, max_length=4)
     prompt: str
     system_prompt: str | None = None
-    temperature: float | None = None
-    top_p: float | None = None
-    max_tokens: int | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    top_p: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_tokens: int | None = Field(default=None, ge=1, le=16384)
+    blind: bool = False
+    use_cache: bool = False
 
 
-def _sse_event(event: str, data: dict[str, object]) -> str:
-    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+SHARED_PARAMS = ("temperature", "top_p", "max_tokens")
+
+
+def _serialize_run(
+    run_id: str,
+    body: RunRequest,
+    invocations: list[InvocationState],
+    status: str,
+    blind: bool = False,
+) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "prompt": body.prompt,
+        "system_prompt": body.system_prompt,
+        "model_ids": body.model_ids,
+        "params": {p: getattr(body, p) for p in SHARED_PARAMS if getattr(body, p) is not None},
+        "blind": blind,
+        "status": status,
+        "created_at": datetime.datetime.now(tz=datetime.UTC).isoformat(),
+        "invocations": [
+            {
+                "id": inv.id,
+                "model_id": inv.model_id,
+                "upstream_model": inv.model_cfg.upstream_model,
+                "status": inv.status,
+                "ttft_ms": inv.ttft_ms,
+                "total_ms": inv.total_ms,
+                "input_tokens": inv.input_tokens,
+                "output_tokens": inv.output_tokens,
+                "cost_usd": inv.cost_usd,
+                "output_text": inv.output_text,
+                "error_category": inv.error_category,
+                "price_snapshot": {
+                    "input_price_per_m": inv.model_cfg.input_price_per_m,
+                    "output_price_per_m": inv.model_cfg.output_price_per_m,
+                },
+            }
+            for inv in invocations
+        ],
+    }
 
 
 @app.post("/api/runs")
 async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
+    rl = _check_rate_limit(request)
+    if rl:
+        return rl  # type: ignore[return-value]
+
     reg = get_registry()
     enabled = reg.enabled_models()
 
-    if body.model_id not in enabled:
+    for mid in body.model_ids:
+        if mid not in enabled:
+            return JSONResponse(  # type: ignore[return-value]
+                content={"error": f"Unknown or disabled model: {mid}"},
+                status_code=400,
+            )
+
+    model_err = check_model_count(len(body.model_ids), settings.max_models)
+    if model_err:
         return JSONResponse(  # type: ignore[return-value]
-            content={"error": f"Unknown model: {body.model_id}"},
+            content={"error": model_err},
             status_code=400,
         )
 
-    if len(body.prompt) > settings.max_input_chars:
+    input_err = check_input_length(body.prompt, settings.max_input_chars)
+    if input_err:
         return JSONResponse(  # type: ignore[return-value]
-            content={"error": "Input too long"},
+            content={"error": input_err},
             status_code=413,
         )
 
-    model_cfg = enabled[body.model_id]
-    provider_cfg = reg.providers[model_cfg.provider]
-    provider = build_provider_for_model(
-        model_cfg, provider_cfg, api_key=settings.do_model_access_key
-    )
-
-    run_id = str(uuid.uuid4())
-    invocation_id = str(uuid.uuid4())
-
-    messages = []
+    messages: list[Message] = []
     if body.system_prompt:
         messages.append(Message(role="system", content=body.system_prompt))
     messages.append(Message(role="user", content=body.prompt))
 
-    inference_req = InferenceRequest(
-        messages=messages,
-        model=model_cfg.upstream_model,
-        temperature=body.temperature,
-        top_p=body.top_p,
-        max_tokens=body.max_tokens,
-    )
+    requested_params: dict[str, float | int | None] = {}
+    for p in SHARED_PARAMS:
+        val = getattr(body, p)
+        if val is not None:
+            requested_params[p] = val
+
+    estimated_tokens = estimate_input_tokens(body.prompt, body.system_prompt)
+
+    run_id = str(uuid.uuid4())
+    invocations: list[InvocationState] = []
+    requests_map: dict[str, InferenceRequest] = {}
+    skipped_models: list[tuple[str, str]] = []
+
+    for mid in body.model_ids:
+        model_cfg = enabled[mid]
+
+        if model_cfg.context_window is not None and estimated_tokens > model_cfg.context_window:
+            skipped_models.append((mid, str(uuid.uuid4())))
+            continue
+
+        ignored = [p for p in requested_params if p not in model_cfg.params]
+        effective_params: dict[str, float | int | None] = {
+            p: v for p, v in requested_params.items() if p in model_cfg.params
+        }
+
+        provider_cfg = reg.providers[model_cfg.provider]
+        provider = build_provider_for_model(
+            model_cfg,
+            provider_cfg,
+            api_key=settings.do_model_access_key,
+        )
+        if body.use_cache or settings.enable_cache:
+            provider = CachedProvider(provider, InferenceCache(settings.cache_dir))
+        inv = InvocationState(
+            id=str(uuid.uuid4()),
+            model_id=mid,
+            model_cfg=model_cfg,
+            provider=provider,
+            ignored_params=ignored,
+        )
+        invocations.append(inv)
+        req_temperature = effective_params.get("temperature")
+        req_top_p = effective_params.get("top_p")
+        req_max_tokens = effective_params.get("max_tokens")
+        requests_map[mid] = InferenceRequest(
+            messages=messages,
+            model=model_cfg.upstream_model,
+            temperature=float(req_temperature) if req_temperature is not None else None,
+            top_p=float(req_top_p) if req_top_p is not None else None,
+            max_tokens=int(req_max_tokens) if req_max_tokens is not None else None,
+        )
+
+    queue = await run_comparison(run_id, invocations, requests_map, settings.model_timeout_s)
+
+    for mid, inv_id in skipped_models:
+        await queue.put(
+            InvocationStarted(
+                run_id=run_id,
+                invocation_id=inv_id,
+                model_id=None if body.blind else mid,
+            )
+        )
+        await queue.put(
+            InvocationFailed(
+                run_id=run_id,
+                invocation_id=inv_id,
+                category="context_too_long",
+                retryable=False,
+                message=f"Estimated input ({estimated_tokens} tokens) exceeds context window",
+            )
+        )
+
+    blind = body.blind
+    all_invocations = list(invocations)
 
     async def generate() -> AsyncGenerator[str]:
-        yield _sse_event(
-            "comparison.started",
-            {"run_id": run_id, "model_ids": [body.model_id]},
-        )
-        yield _sse_event(
-            "invocation.started",
-            {"run_id": run_id, "invocation_id": invocation_id, "model_id": body.model_id},
-        )
-
-        t0 = time.monotonic()
-        ttft_ms: float | None = None
-        input_tokens = 0
-        output_tokens = 0
-
-        try:
-            async with asyncio.timeout(settings.model_timeout_s):
-                async for event in provider.stream(inference_req):
-                    if await request.is_disconnected():
-                        yield _sse_event(
-                            "invocation.failed",
-                            {
-                                "run_id": run_id,
-                                "invocation_id": invocation_id,
-                                "category": "cancelled",
-                                "message": "Client disconnected",
-                            },
-                        )
-                        return
-
-                    if isinstance(event, Delta):
-                        if ttft_ms is None:
-                            ttft_ms = (time.monotonic() - t0) * 1000
-                        yield _sse_event(
-                            "invocation.delta",
-                            {
-                                "run_id": run_id,
-                                "invocation_id": invocation_id,
-                                "text": event.text,
-                            },
-                        )
-
-                    elif isinstance(event, Usage):
-                        input_tokens = event.input_tokens
-                        output_tokens = event.output_tokens
-
-                    elif isinstance(event, Done):
-                        total_ms = (time.monotonic() - t0) * 1000
-                        cost_usd = None
-                        if (
-                            model_cfg.input_price_per_m is not None
-                            and model_cfg.output_price_per_m is not None
-                        ):
-                            cost_usd = (
-                                input_tokens * model_cfg.input_price_per_m / 1_000_000
-                                + output_tokens * model_cfg.output_price_per_m / 1_000_000
-                            )
-                        yield _sse_event(
-                            "invocation.completed",
-                            {
-                                "run_id": run_id,
-                                "invocation_id": invocation_id,
-                                "ttft_ms": round(ttft_ms or 0, 1),
-                                "total_ms": round(total_ms, 1),
-                                "input_tokens": input_tokens,
-                                "output_tokens": output_tokens,
-                                "cost_usd": cost_usd,
-                            },
-                        )
-
-                    elif isinstance(event, Failed):
-                        yield _sse_event(
-                            "invocation.failed",
-                            {
-                                "run_id": run_id,
-                                "invocation_id": invocation_id,
-                                "category": event.category.value,
-                                "retryable": event.retryable,
-                                "message": event.message,
-                            },
-                        )
-
-        except TimeoutError:
-            yield _sse_event(
-                "invocation.failed",
-                {
-                    "run_id": run_id,
-                    "invocation_id": invocation_id,
-                    "category": "timeout",
-                    "retryable": True,
-                    "message": f"Timed out after {settings.model_timeout_s}s",
-                },
-            )
-
-        status = "completed"
-        yield _sse_event(
-            "comparison.completed",
-            {"run_id": run_id, "status": status},
-        )
+        while True:
+            if await request.is_disconnected():
+                await cancel_comparison(run_id)
+                return
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=1.0)
+            except TimeoutError:
+                continue
+            if event is None:
+                s = get_store()
+                comp = _active_comparisons_ref().get(run_id)
+                status = comp.status if comp else "completed"
+                run_record = _serialize_run(run_id, body, all_invocations, status, blind)
+                await s.save_run(run_record)
+                return
+            if blind and hasattr(event, "model_id"):
+                event = event.model_copy(update={"model_id": None})
+            if blind and hasattr(event, "model_ids"):
+                event = event.model_copy(update={"model_ids": [None] * len(event.model_ids)})
+            yield serialize_sse(event)
 
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/runs/{run_id}/cancel")
+async def cancel_run(run_id: str) -> JSONResponse:
+    cancelled = await cancel_comparison(run_id)
+    if not cancelled:
+        return JSONResponse(
+            content={"error": "Run not found or already finished"},
+            status_code=404,
+        )
+    return JSONResponse(content={"status": "cancelled"})
+
+
+@app.post("/api/invocations/{invocation_id}/retry")
+async def retry_invocation(invocation_id: str, request: Request) -> StreamingResponse:
+    inv = get_invocation(invocation_id)
+    if not inv or inv.status not in ("failed", "cancelled"):
+        return JSONResponse(  # type: ignore[return-value]
+            content={"error": "Invocation not found or not retryable"},
+            status_code=404,
+        )
+
+    run_id = ""
+    for comp in list(_active_comparisons_ref().values()):
+        if invocation_id in comp.invocations:
+            run_id = comp.id
+            break
+
+    if not run_id:
+        return JSONResponse(  # type: ignore[return-value]
+            content={"error": "Parent comparison not found"},
+            status_code=404,
+        )
+
+    messages: list[Message] = []
+    req = InferenceRequest(
+        messages=messages,
+        model=inv.model_cfg.upstream_model,
+    )
+
+    queue = await run_single_retry(inv, req, run_id, settings.model_timeout_s)
+
+    async def generate() -> AsyncGenerator[str]:
+        while True:
+            if await request.is_disconnected():
+                return
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=1.0)
+            except TimeoutError:
+                continue
+            if event is None:
+                return
+            yield serialize_sse(event)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/runs/{run_id}")
+async def get_run(run_id: str) -> JSONResponse:
+    s = get_store()
+    run = s.get_run(run_id)
+    if not run:
+        comp = _active_comparisons_ref().get(run_id)
+        if comp:
+            return JSONResponse(
+                content={
+                    "id": run_id,
+                    "status": comp.status,
+                    "model_ids": comp.model_ids,
+                    "invocations": [
+                        {
+                            "id": inv.id,
+                            "model_id": inv.model_id,
+                            "status": inv.status,
+                            "output_text": inv.output_text,
+                        }
+                        for inv in comp.invocations.values()
+                    ],
+                }
+            )
+        return JSONResponse(content={"error": "Run not found"}, status_code=404)
+
+    vote = s.get_vote(run_id)
+    result = dict(run)
+    if vote:
+        result["vote"] = vote
+    if run.get("blind") and not vote:
+        for inv in result.get("invocations", []):
+            inv["model_id"] = None
+        result["model_ids"] = [None] * len(result.get("model_ids", []))
+    return JSONResponse(content=result)
+
+
+@app.get("/api/runs")
+async def list_runs(cursor: str | None = None, limit: int = 20) -> JSONResponse:
+    s = get_store()
+    runs, next_cursor = s.list_runs(cursor=cursor, limit=limit)
+    items = []
+    for r in runs:
+        vote = s.get_vote(r["id"])
+        items.append(
+            {
+                "id": r["id"],
+                "prompt": r.get("prompt", "")[:100],
+                "model_ids": r.get("model_ids", []),
+                "status": r.get("status", "unknown"),
+                "created_at": r.get("created_at"),
+                "vote": vote.get("outcome") if vote else None,
+                "blind": r.get("blind", False),
+            }
+        )
+    return JSONResponse(content={"runs": items, "next_cursor": next_cursor})
+
+
+class VoteRequest(BaseModel):
+    outcome: str = Field(pattern=r"^(winner|tie|all_bad)$")
+    winner_invocation_id: str | None = None
+    reason: str | None = None
+
+
+@app.post("/api/runs/{run_id}/vote")
+async def vote_run(run_id: str, body: VoteRequest, request: Request) -> JSONResponse:
+    rl = _check_rate_limit(request)
+    if rl:
+        return rl
+
+    s = get_store()
+    run = s.get_run(run_id)
+    if not run:
+        return JSONResponse(content={"error": "Run not found"}, status_code=404)
+    if run.get("status") not in ("completed", "partial"):
+        return JSONResponse(
+            content={"error": "Cannot vote on unfinished comparison"},
+            status_code=400,
+        )
+
+    vote = {
+        "run_id": run_id,
+        "outcome": body.outcome,
+        "winner_invocation_id": body.winner_invocation_id,
+        "reason": body.reason,
+        "created_at": datetime.datetime.now(tz=datetime.UTC).isoformat(),
+    }
+    await s.save_vote(vote)
+    return JSONResponse(content={"status": "ok", "vote": vote})
+
+
+@app.post("/api/runs/{run_id}/evaluate")
+async def evaluate_run(run_id: str, request: Request) -> JSONResponse:
+    rl = _check_rate_limit(request)
+    if rl:
+        return rl
+
+    s = get_store()
+    run = s.get_run(run_id)
+    if not run:
+        return JSONResponse(content={"error": "Run not found"}, status_code=404)
+    if run.get("status") not in ("completed", "partial"):
+        return JSONResponse(
+            content={"error": "Cannot evaluate unfinished comparison"},
+            status_code=400,
+        )
+
+    reg = get_registry()
+    eval_cfg = reg.evaluators.get("judge-v1")
+    if not eval_cfg or not eval_cfg.judge_model_id:
+        return JSONResponse(
+            content={"error": "No judge evaluator configured"},
+            status_code=500,
+        )
+
+    judge_model = reg.models.get(eval_cfg.judge_model_id)
+    if not judge_model:
+        return JSONResponse(
+            content={"error": f"Judge model {eval_cfg.judge_model_id} not found"},
+            status_code=500,
+        )
+
+    provider_cfg = reg.providers.get(judge_model.provider)
+    if not provider_cfg or not provider_cfg.base_url:
+        return JSONResponse(
+            content={"error": "Judge provider not configured"},
+            status_code=500,
+        )
+
+    client = AsyncOpenAI(
+        base_url=provider_cfg.base_url,
+        api_key=settings.do_model_access_key or "",
+    )
+    judge = LLMJudge(eval_cfg, client, judge_model.upstream_model)
+    evaluations = await judge.evaluate(run)
+
+    run["evaluations"] = [e.model_dump() for e in evaluations]
+    run["evaluator_id"] = eval_cfg.id
+    run["evaluator_version"] = eval_cfg.rubric_version
+    await s.save_run(run)
+
+    return JSONResponse(
+        content={
+            "evaluations": [e.model_dump() for e in evaluations],
+            "evaluator_id": eval_cfg.id,
+            "evaluator_version": eval_cfg.rubric_version,
+        }
+    )
+
+
+def _active_comparisons_ref() -> dict[str, ComparisonState]:
+    from app.orchestrator.runner import _active_comparisons
+
+    return _active_comparisons
 
 
 app.mount("/", StaticFiles(directory="static", html=True), name="static")

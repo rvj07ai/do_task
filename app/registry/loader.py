@@ -11,10 +11,10 @@ from app.registry.models import (
     EvaluatorsFile,
     ModelConfig,
     ModelsFile,
-    PresetConfig,
-    PresetsFile,
     ProviderConfig,
     ProvidersFile,
+    UseCaseConfig,
+    UseCasesFile,
 )
 
 
@@ -22,7 +22,7 @@ from app.registry.models import (
 class Registry:
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
     models: dict[str, ModelConfig] = field(default_factory=dict)
-    presets: dict[str, PresetConfig] = field(default_factory=dict)
+    usecases: dict[str, UseCaseConfig] = field(default_factory=dict)
     evaluators: dict[str, EvaluatorConfig] = field(default_factory=dict)
 
     def enabled_models(self) -> dict[str, ModelConfig]:
@@ -59,19 +59,18 @@ def load_registry(
 
     models = {m.id: m for m in mf.models}
 
-    presets_data = _load_yaml(config_dir / "presets.yaml")
-    presf = PresetsFile(**presets_data)
-    presets = {p.id: p for p in presf.presets}
+    usecases_data = _load_yaml(config_dir / "usecases.yaml")
+    ucf = UseCasesFile(**usecases_data)
+    usecases = {uc.id: uc for uc in ucf.usecases}
 
     evals_data = _load_yaml(config_dir / "evaluators.yaml")
     ef = EvaluatorsFile(**evals_data)
 
     eval_ids = {e.id for e in ef.evaluators}
-    for preset in presf.presets:
-        if preset.default_evaluator_id is not None and preset.default_evaluator_id not in eval_ids:
+    for uc in ucf.usecases:
+        if uc.default_evaluator_id is not None and uc.default_evaluator_id not in eval_ids:
             raise ValueError(
-                f"Preset '{preset.id}' references unknown evaluator "
-                f"'{preset.default_evaluator_id}'"
+                f"Use case '{uc.id}' references unknown evaluator '{uc.default_evaluator_id}'"
             )
 
     evaluators = {e.id: e for e in ef.evaluators}
@@ -79,6 +78,6 @@ def load_registry(
     return Registry(
         providers=providers,
         models=models,
-        presets=presets,
+        usecases=usecases,
         evaluators=evaluators,
     )

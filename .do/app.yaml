@@ -13,3 +13,12 @@ services:
       - key: DO_MODEL_ACCESS_KEY
         scope: RUN_TIME
         type: SECRET
+      - key: RATE_LIMIT_RPM
+        value: "30"
+        scope: RUN_TIME
+      - key: MODEL_TIMEOUT_S
+        value: "60"
+        scope: RUN_TIME
+      - key: MAX_INPUT_CHARS
+        value: "20000"
+        scope: RUN_TIME

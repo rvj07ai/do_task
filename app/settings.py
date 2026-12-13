@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     )
     data_dir: Path = Path("data")
     config_dir: Path = Path("config")
+    cache_dir: Path = Path("cache/inference")
+    enable_cache: bool = False
     max_models: int = 4
     max_input_chars: int = 20000
     model_timeout_s: float = 90.0

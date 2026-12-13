@@ -1,29 +1,63 @@
 models:
+  - id: deepseek-v4-flash
+    provider: do-inference
+    upstream_model: deepseek-v4-flash-0731
+    display_name: DeepSeek V4 Flash
+    context_window: 131072
+    input_price_per_m: 0.14
+    output_price_per_m: 0.28
+    params: [temperature, top_p, max_tokens]
+    default: true
+
   - id: mistral-3-14b
     provider: do-inference
     upstream_model: mistral-3-14B
     display_name: Mistral 3 14B
-    context_window: null
-    input_price_per_m: null
-    output_price_per_m: null
+    context_window: 128000
+    input_price_per_m: 0.20
+    output_price_per_m: 0.20
+    params: [temperature, top_p, max_tokens]
+    default: true
+
+  - id: glm-5.3-flash
+    provider: do-inference
+    upstream_model: glm-5.3-flash
+    display_name: GLM 5.3 Flash
+    input_price_per_m: 0.15
+    output_price_per_m: 0.50
+    params: [temperature, top_p, max_tokens]
+
+  - id: deepseek-v4.1-flash
+    provider: do-inference
+    upstream_model: deepseek-v4.1-flash
+    display_name: DeepSeek V4.1 Flash
+    input_price_per_m: 0.30
+    output_price_per_m: 1.20
+    params: [temperature, top_p, max_tokens]
+
+  - id: kimi-k2.6
+    provider: do-inference
+    upstream_model: kimi-k2.6
+    display_name: Kimi K2.6
+    input_price_per_m: 0.95
+    output_price_per_m: 4.00
     params: [temperature, top_p, max_tokens]
 
   - id: qwen3-max
     provider: do-inference
     upstream_model: qwen3.8-max
     display_name: Qwen 3.8 Max
-    context_window: null
-    input_price_per_m: null
-    output_price_per_m: null
+    context_window: 131072
+    input_price_per_m: 2.00
+    output_price_per_m: 6.00
     params: [temperature, top_p, max_tokens]
 
-  - id: deepseek-v4-flash
+  - id: deepseek-v4-pro
     provider: do-inference
-    upstream_model: deepseek-v4-flash-0731
-    display_name: DeepSeek V4 Flash
-    context_window: null
-    input_price_per_m: null
-    output_price_per_m: null
+    upstream_model: deepseek-v4-pro-0813
+    display_name: DeepSeek V4 Pro
+    input_price_per_m: 1.32
+    output_price_per_m: 3.96
     params: [temperature, top_p, max_tokens]
 
   - id: fake-fast

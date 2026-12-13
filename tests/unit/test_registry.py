@@ -13,7 +13,7 @@ def _write_configs(
     *,
     providers: dict | None = None,  # type: ignore[type-arg]
     models: dict | None = None,  # type: ignore[type-arg]
-    presets: dict | None = None,  # type: ignore[type-arg]
+    usecases: dict | None = None,  # type: ignore[type-arg]
     evaluators: dict | None = None,  # type: ignore[type-arg]
 ) -> Path:
     defaults_providers = {"providers": [{"id": "fake", "type": "fake"}]}
@@ -31,7 +31,7 @@ def _write_configs(
     for name, data in [
         ("providers.yaml", providers or defaults_providers),
         ("models.yaml", models or defaults_models),
-        ("presets.yaml", presets or {"presets": []}),
+        ("usecases.yaml", usecases or {"usecases": []}),
         ("evaluators.yaml", evaluators or {"evaluators": []}),
     ]:
         (tmp_path / name).write_text(yaml.dump(data))
@@ -73,13 +73,13 @@ def test_model_missing_field(tmp_path: Path) -> None:
         load_registry(cfg)
 
 
-def test_preset_unknown_evaluator(tmp_path: Path) -> None:
+def test_usecase_unknown_evaluator(tmp_path: Path) -> None:
     cfg = _write_configs(
         tmp_path,
-        presets={
-            "presets": [
+        usecases={
+            "usecases": [
                 {
-                    "id": "bad-preset",
+                    "id": "bad-usecase",
                     "label": "Bad",
                     "default_evaluator_id": "nonexistent",
                 }

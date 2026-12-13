@@ -21,9 +21,10 @@ class ModelConfig(BaseModel):
     output_price_per_m: float | None = None
     params: list[str] = ["temperature", "top_p", "max_tokens"]
     enabled: bool = True
+    default: bool = False
 
 
-class PresetConfig(BaseModel):
+class UseCaseConfig(BaseModel):
     id: str
     label: str
     system_prompt: str = ""
@@ -48,8 +49,8 @@ class ModelsFile(BaseModel):
     models: list[ModelConfig]
 
 
-class PresetsFile(BaseModel):
-    presets: list[PresetConfig] = []
+class UseCasesFile(BaseModel):
+    usecases: list[UseCaseConfig] = []
 
 
 class EvaluatorsFile(BaseModel):
