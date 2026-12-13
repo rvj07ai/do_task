@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Model FOMO Playground</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Model FOMO Playground</h1>
+        <p class="subtitle">Compare LLM responses side by side</p>
+
+        <div class="controls">
+            <div class="row">
+                <div style="flex:1">
+                    <label for="model-select">Model</label>
+                    <select id="model-select">
+                        <option>Loading models...</option>
+                    </select>
+                </div>
+                <div>
+                    <button id="send-btn">Send</button>
+                </div>
+            </div>
+
+            <div>
+                <label for="system-input">System prompt (optional)</label>
+                <textarea id="system-input" rows="2" placeholder="You are a helpful assistant..."></textarea>
+            </div>
+
+            <div>
+                <label for="prompt-input">Prompt</label>
+                <textarea id="prompt-input" rows="4" placeholder="What is Apple company about? Give a brief summary."></textarea>
+            </div>
+        </div>
+
+        <div id="output-panel" class="panel hidden">
+            <div class="panel-header" id="output-model">Model</div>
+            <div class="panel-body" id="output-text"></div>
+            <div class="panel-metrics" id="output-metrics"></div>
+        </div>
+
+        <div id="status"></div>
+    </div>
+
+    <script type="module" src="app.js"></script>
+</body>
+</html>

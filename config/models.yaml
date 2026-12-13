@@ -1,0 +1,54 @@
+models:
+  - id: mistral-3-14b
+    provider: do-inference
+    upstream_model: mistral-3-14B
+    display_name: Mistral 3 14B
+    context_window: null
+    input_price_per_m: null
+    output_price_per_m: null
+    params: [temperature, top_p, max_tokens]
+
+  - id: qwen3-max
+    provider: do-inference
+    upstream_model: qwen3.8-max
+    display_name: Qwen 3.8 Max
+    context_window: null
+    input_price_per_m: null
+    output_price_per_m: null
+    params: [temperature, top_p, max_tokens]
+
+  - id: deepseek-v4-flash
+    provider: do-inference
+    upstream_model: deepseek-v4-flash-0731
+    display_name: DeepSeek V4 Flash
+    context_window: null
+    input_price_per_m: null
+    output_price_per_m: null
+    params: [temperature, top_p, max_tokens]
+
+  - id: fake-fast
+    provider: fake
+    upstream_model: fake-fast
+    display_name: Fake Fast
+    context_window: 8192
+    input_price_per_m: 0.0
+    output_price_per_m: 0.0
+    params: [temperature, top_p, max_tokens]
+
+  - id: fake-slow
+    provider: fake
+    upstream_model: fake-slow
+    display_name: Fake Slow
+    context_window: 8192
+    input_price_per_m: 0.0
+    output_price_per_m: 0.0
+    params: [temperature, top_p, max_tokens]
+
+  - id: fake-flaky
+    provider: fake
+    upstream_model: fake-flaky
+    display_name: Fake Flaky
+    context_window: 8192
+    input_price_per_m: 0.0
+    output_price_per_m: 0.0
+    params: [temperature, top_p, max_tokens]

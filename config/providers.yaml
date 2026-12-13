@@ -1,0 +1,9 @@
+providers:
+  - id: do-inference
+    type: openai_compat
+    base_url: https://inference.do-ai.run/v1
+    api_key_env: DO_MODEL_ACCESS_KEY
+    max_concurrency: 8
+
+  - id: fake
+    type: fake

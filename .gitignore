@@ -152,6 +152,8 @@ activemq-data/
 # Environments
 .env
 .envrc
+data/
+cache/
 .venv
 env/
 venv/
@@ -207,6 +209,29 @@ cython_debug/
 # .vscode/
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
+
+# Markdown files (except README)
+*.md
+!README.md
+
+# Binary / image / font files
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.ico
+*.woff
+*.woff2
+*.ttf
+*.eot
+*.exe
+*.dll
+*.zip
+*.tar.gz
+*.tgz
+
+# Claude Code
+.claude/
 
 # Ruff stuff:
 .ruff_cache/
