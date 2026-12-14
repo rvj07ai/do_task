@@ -1,0 +1,533 @@
+id: starter
+version: "2.0"
+# Keep dataset evaluation bounded and predictable for the PoC.
+max_examples_per_usecase: 10
+examples:
+  # ── General (10 examples exposed per evaluation) ───────────────
+  - id: general-lora-vs-full-finetuning
+    usecase_id: general
+    title: LoRA versus full fine-tuning
+    prompt: Explain the trade-offs between LoRA and full fine-tuning for a small engineering team. Include when each approach is appropriate.
+    reference_answer: "LoRA trains low-rank adapter parameters while freezing base weights; full fine-tuning updates all weights. LoRA usually reduces training memory and storage. Suitability and quality require workload evaluation."
+    metadata: {provenance: hand-authored smoke example, verified: true}
+  - id: general-cache
+    usecase_id: general
+    title: Explain caching
+    prompt: Explain caching to a new engineer in three bullets, including one benefit and one risk.
+    reference_answer: "Caching stores reusable results; benefits include lower latency and reduced repeated work; stale data and invalidation are risks."
+    metadata: {provenance: hand-authored smoke example, verified: true}
+  - id: general-precision-recall
+    usecase_id: general
+    title: Precision and recall
+    prompt: Explain precision and recall using a spam filter example. Keep the answer under 120 words.
+    reference_answer: "Precision is true positives / predicted positives; recall is true positives / actual positives. False positives mark legitimate mail as spam; false negatives miss spam."
+    metadata: {provenance: hand-authored smoke example, verified: true}
+  - id: general-acid
+    usecase_id: general
+    title: ACID properties
+    prompt: Explain the four ACID properties of a database transaction with one practical example each.
+    reference_answer: "Atomicity: all-or-nothing commit. Consistency: constraints enforced. Isolation: concurrent transactions don't interfere. Durability: committed data survives restart."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-cap-theorem
+    usecase_id: general
+    title: CAP theorem
+    prompt: Explain the CAP theorem in simple terms. Give one real system example for CP and one for AP.
+    reference_answer: "A distributed system can guarantee at most two of Consistency, Availability, Partition tolerance. CP example: HBase. AP example: Cassandra."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-rest-vs-grpc
+    usecase_id: general
+    title: REST versus gRPC
+    prompt: Compare REST and gRPC for microservice communication. When would you choose each?
+    reference_answer: "REST uses HTTP/JSON, broad tooling, human-readable. gRPC uses HTTP/2 + protobuf, faster serialization, streaming. REST for public APIs; gRPC for internal low-latency services."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-eventual-consistency
+    usecase_id: general
+    title: Eventual consistency
+    prompt: Explain eventual consistency to a product manager. Include one benefit and one user-facing risk.
+    reference_answer: "Data replicas converge over time rather than instantly. Benefit: higher availability and lower latency. Risk: users may briefly see stale data."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-rate-limiting
+    usecase_id: general
+    title: Rate limiting strategies
+    prompt: Describe three common rate limiting algorithms and when each is most appropriate.
+    reference_answer: "Token bucket: smooth bursts. Sliding window: precise recent counts. Fixed window: simple but boundary spikes. Choose by traffic pattern and precision needs."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-blue-green
+    usecase_id: general
+    title: Blue-green deployment
+    prompt: Explain blue-green deployment. What problem does it solve and what is its main cost?
+    reference_answer: "Two identical environments; switch traffic from blue to green after verification. Solves downtime during releases. Main cost: double infrastructure during transition."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-jwt
+    usecase_id: general
+    title: JWT authentication
+    prompt: Explain how JWT authentication works in three steps. Include one security consideration.
+    reference_answer: "1. Client authenticates, server issues signed JWT. 2. Client sends JWT in Authorization header. 3. Server verifies signature and claims. Consideration: tokens cannot be revoked until expiry without a blocklist."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-sharding
+    usecase_id: general
+    title: Database sharding
+    prompt: Explain database sharding. When is it needed and what are two operational challenges?
+    reference_answer: "Distribute data across multiple database instances by a shard key. Needed when single-node capacity is exceeded. Challenges: cross-shard queries and rebalancing."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-ci-cd
+    usecase_id: general
+    title: CI/CD pipeline
+    prompt: Explain the difference between continuous integration and continuous deployment in under 100 words.
+    reference_answer: "CI: automatically build and test every commit. CD: automatically deploy tested commits to production. CI catches bugs early; CD reduces release friction."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-dns
+    usecase_id: general
+    title: DNS resolution
+    prompt: Explain how DNS resolution works when a user types a URL in a browser.
+    reference_answer: "Browser checks cache, then OS resolver, then queries recursive DNS server which consults root, TLD, and authoritative nameservers. Result cached by TTL."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-deadlock
+    usecase_id: general
+    title: Deadlocks
+    prompt: Explain what a deadlock is and describe two strategies to prevent it.
+    reference_answer: "Deadlock: two or more processes each waiting for a resource the other holds. Prevention: resource ordering (always acquire locks in the same order) or timeout-based detection."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-websocket
+    usecase_id: general
+    title: WebSockets versus polling
+    prompt: Compare WebSockets and long polling for real-time updates. When would you choose each?
+    reference_answer: "WebSockets: persistent bidirectional connection, lower overhead, better for frequent updates. Long polling: simpler, works through more proxies, fine for infrequent updates."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-raft
+    usecase_id: general
+    title: Raft consensus
+    prompt: Explain the Raft consensus algorithm in simple terms. What problem does it solve?
+    reference_answer: "Raft ensures a cluster of servers agrees on a sequence of operations despite failures. Uses leader election, log replication, and safety rules."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-load-balancing
+    usecase_id: general
+    title: Load balancing algorithms
+    prompt: Describe round-robin, least-connections, and weighted load balancing. Give one use case for each.
+    reference_answer: "Round-robin: uniform distribution for homogeneous servers. Least-connections: direct to least-busy server for varying request durations. Weighted: account for different server capacities."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-idempotency
+    usecase_id: general
+    title: Idempotency in APIs
+    prompt: Explain idempotency in REST APIs. Why is it important and how is it typically implemented?
+    reference_answer: "An idempotent operation produces the same result regardless of repetition. Important for safe retries. Typically implemented with idempotency keys stored server-side."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-observability
+    usecase_id: general
+    title: Observability pillars
+    prompt: Explain the three pillars of observability and how they complement each other.
+    reference_answer: "Metrics: aggregated numeric measurements. Logs: discrete event records. Traces: request flow across services. Together they enable diagnosing what, where, and why."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: general-event-sourcing
+    usecase_id: general
+    title: Event sourcing
+    prompt: Explain event sourcing. What are its benefits and when should it be avoided?
+    reference_answer: "Store state changes as an immutable sequence of events. Benefits: full audit trail, temporal queries. Avoid when event volume is extreme or query patterns are simple CRUD."
+    metadata: {provenance: hand-authored, verified: true}
+
+  # ── Summarise (10 examples exposed per evaluation) ─────────────
+  - id: summarise-business-update
+    usecase_id: summarise
+    title: Business update summary
+    prompt: |
+      Summarise this business update in three bullets, preserving the numbers and risks:
+
+      Revenue grew 12% year over year to $4.2M. Support volume fell 8% after the onboarding redesign. The launch is delayed by two weeks because the payment integration still has a high-severity reliability issue.
+    reference_answer: "Revenue: +12% YoY to $4.2M. Support volume: -8% after onboarding redesign. Launch: two-week delay due to a high-severity payment reliability issue."
+    metadata: {provenance: hand-authored smoke example, verified: true}
+  - id: summarise-incident
+    usecase_id: summarise
+    title: Incident handoff
+    prompt: "Summarise in two bullets: On Tuesday, an API incident lasted 18 minutes. A configuration rollback restored service. No data was lost. The root cause is still under investigation."
+    reference_answer: "Tuesday API incident: 18 minutes; rollback restored service; no data loss; root cause unknown."
+    metadata: {provenance: synthetic hand-authored report, verified: true}
+  - id: summarise-pilot
+    usecase_id: summarise
+    title: Pilot results
+    prompt: "Summarise in two sentences without adding conclusions: A pilot included 40 users. 28 completed onboarding. Median setup time was 12 minutes. Participants requested clearer documentation. No control group was used."
+    reference_answer: "40 users; 28 completed onboarding; median setup 12 minutes; clearer documentation requested; no control group. No causal claim is supported."
+    metadata: {provenance: synthetic hand-authored report, verified: true}
+  - id: summarise-security-audit
+    usecase_id: summarise
+    title: Security audit findings
+    prompt: |
+      Summarise the key findings in three bullets:
+
+      The security audit identified 2 critical vulnerabilities in the authentication module, 5 medium-severity issues in input validation, and 12 low-priority code quality findings. The critical issues allow session hijacking through predictable token generation. Remediation is estimated at 3 weeks for critical and medium issues.
+    reference_answer: "2 critical auth vulnerabilities (session hijacking via predictable tokens). 5 medium input validation issues + 12 low code quality items. Estimated 3-week remediation for critical and medium."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-quarterly-review
+    usecase_id: summarise
+    title: Quarterly engineering review
+    prompt: |
+      Summarise in three bullets preserving all metrics:
+
+      Engineering velocity increased 15% measured by story points completed. Deployment frequency rose from weekly to daily. Mean time to recovery improved from 4 hours to 45 minutes. Technical debt ratio decreased from 22% to 18%. Two senior engineers departed during the quarter.
+    reference_answer: "Velocity +15% (story points); deployments now daily (was weekly); MTTR: 45min (was 4hr). Tech debt: 18% (was 22%). Two senior departures."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-product-feedback
+    usecase_id: summarise
+    title: Product feedback synthesis
+    prompt: |
+      Summarise the user feedback themes in two bullets:
+
+      From 150 survey responses: 68% praised the new search feature. 42% complained about slow page load times on mobile. 23% requested dark mode. 15% reported confusing navigation in settings. The NPS score improved from 32 to 41.
+    reference_answer: "Top praise: new search (68%). Top complaints: mobile load times (42%), confusing settings nav (15%). NPS improved 32→41. 23% requested dark mode."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-migration-plan
+    usecase_id: summarise
+    title: Database migration plan
+    prompt: |
+      Summarise the migration plan in three bullets:
+
+      Phase 1 (weeks 1-2): Set up dual-write to both PostgreSQL 14 and PostgreSQL 16. Phase 2 (weeks 3-4): Validate data consistency with automated comparison jobs running hourly. Phase 3 (week 5): Switch reads to PostgreSQL 16, keep PostgreSQL 14 as fallback for 72 hours. Rollback plan: revert read traffic to PostgreSQL 14 within 5 minutes using DNS change. Expected downtime: zero.
+    reference_answer: "Phase 1: dual-write PG14→PG16 (weeks 1-2). Phase 2: hourly consistency checks (weeks 3-4). Phase 3: switch reads to PG16, 72hr fallback, 5min DNS rollback. Zero expected downtime."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-outage-postmortem
+    usecase_id: summarise
+    title: Outage postmortem
+    prompt: |
+      Summarise the postmortem in three bullets:
+
+      On March 3rd, a memory leak in the cache service caused cascading failures across 3 regions. Total downtime was 47 minutes. 12,000 requests failed. The leak was introduced in release v2.14.0 by an unbounded query result set. The fix pinned maximum result size to 10,000 rows. Two follow-up items: add memory pressure alerts and implement circuit breakers.
+    reference_answer: "Cache memory leak (v2.14.0 unbounded query) caused 47-min outage across 3 regions; 12K failed requests. Fix: 10K row cap. Follow-ups: memory alerts + circuit breakers."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-hiring-update
+    usecase_id: summarise
+    title: Hiring pipeline update
+    prompt: |
+      Summarise in two bullets:
+
+      The engineering hiring pipeline has 45 active candidates. 12 are at the final interview stage. Average time-to-offer is 28 days, down from 35 days last quarter. Three offers were extended this week; two were accepted and one was declined due to competing compensation. The backend team has two open headcount remaining.
+    reference_answer: "45 active candidates, 12 at final stage; time-to-offer improved 35→28 days. 3 offers this week (2 accepted, 1 declined); 2 backend positions remain."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-performance-review
+    usecase_id: summarise
+    title: System performance review
+    prompt: |
+      Summarise in three bullets:
+
+      API p50 latency is 45ms, p99 is 320ms. Database connection pool utilization averages 72% with spikes to 95% during peak hours. Cache hit rate is 94%. Error rate is 0.3%, primarily 429 rate limit responses. The monitoring team recommends increasing the connection pool size from 50 to 75 and adding a read replica.
+    reference_answer: "API: p50 45ms, p99 320ms; error rate 0.3% (mostly 429s). DB pool: 72% avg, 95% peak; cache hit 94%. Recommendation: increase pool 50→75 + add read replica."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-sprint-retro
+    usecase_id: summarise
+    title: Sprint retrospective
+    prompt: |
+      Summarise the retrospective in two bullets:
+
+      Went well: team completed all 8 planned stories, CI pipeline failures reduced by 60% after flaky test cleanup. Needs improvement: code reviews took an average of 3 days instead of the 1-day target, and two stories were blocked for 4 days waiting on design assets.
+    reference_answer: "Wins: 8/8 stories completed; CI failures down 60% after flaky test cleanup. Improvements needed: code reviews averaging 3 days (target: 1 day); 4-day design asset bottleneck on 2 stories."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-cost-analysis
+    usecase_id: summarise
+    title: Cloud cost analysis
+    prompt: |
+      Summarise the cost findings in three bullets:
+
+      Total monthly cloud spend is $127,000, up 18% from last quarter. Compute accounts for 61% ($77,470), storage 23% ($29,210), and networking 16% ($20,320). Three unused staging environments account for $8,400/month. Reserved instance coverage is at 45%, well below the 70% target. Switching to spot instances for batch workloads could save an estimated $12,000/month.
+    reference_answer: "Monthly spend: $127K (+18% QoQ). Breakdown: compute 61%, storage 23%, networking 16%. Savings opportunities: remove 3 unused staging envs ($8.4K/mo), increase RI coverage (45% vs 70% target), spot instances for batch ($12K/mo est)."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-compliance-report
+    usecase_id: summarise
+    title: Compliance report
+    prompt: |
+      Summarise in two bullets:
+
+      The SOC 2 Type II audit found 3 control deficiencies: incomplete access reviews (quarterly reviews skipped in Q2), missing encryption for 2 internal data stores, and insufficient logging on the admin API. All findings are classified as moderate severity. Remediation deadline is 60 days. No critical findings were identified.
+    reference_answer: "SOC 2 audit: 3 moderate deficiencies — skipped Q2 access reviews, 2 unencrypted internal stores, insufficient admin API logging. 60-day remediation deadline; no critical findings."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-ab-test
+    usecase_id: summarise
+    title: A/B test results
+    prompt: |
+      Summarise the A/B test results in two bullets:
+
+      Variant B (simplified checkout) showed a 7.2% increase in conversion rate over control (p=0.003, n=15,000 per group). Average order value decreased by $2.40 (not statistically significant, p=0.18). Page load time improved by 300ms. Recommended action: ship Variant B and monitor AOV for two weeks.
+    reference_answer: "Variant B: +7.2% conversion (p=0.003, n=15K/group), -$2.40 AOV (not significant, p=0.18), 300ms faster loads. Recommendation: ship B, monitor AOV for 2 weeks."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-vendor-eval
+    usecase_id: summarise
+    title: Vendor evaluation
+    prompt: |
+      Summarise the vendor comparison in three bullets:
+
+      Vendor A: $45K/year, 99.95% SLA, SOC 2 certified, 2-week onboarding, supports our 3 required integrations. Vendor B: $32K/year, 99.9% SLA, ISO 27001 only, 6-week onboarding, supports 2 of 3 required integrations (missing Salesforce). Vendor C: $55K/year, 99.99% SLA, SOC 2 + HIPAA, 1-week onboarding, all integrations plus 24/7 phone support.
+    reference_answer: "A: $45K, 99.95% SLA, SOC 2, 2-week onboard, all 3 integrations. B: cheapest ($32K) but only 99.9% SLA, missing Salesforce, 6-week onboard. C: most expensive ($55K) but highest SLA (99.99%), HIPAA, fastest onboard, all integrations + 24/7 support."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-roadmap
+    usecase_id: summarise
+    title: Product roadmap summary
+    prompt: |
+      Summarise in three bullets:
+
+      Q1: Launch self-serve onboarding and usage-based billing. Expected to reduce onboarding time from 5 days to same-day. Q2: Release API v3 with breaking changes; migration guide and 90-day deprecation window for v2. Q3: Multi-region deployment to EU (Frankfurt) for GDPR data residency. Q4: AI-powered search and recommendation engine; depends on Q2 API changes.
+    reference_answer: "Q1: self-serve onboarding + usage billing (5 days → same-day). Q2: API v3 with 90-day v2 deprecation. Q3: EU multi-region (Frankfurt, GDPR). Q4: AI search/recommendations (depends on Q2)."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-customer-churn
+    usecase_id: summarise
+    title: Customer churn analysis
+    prompt: |
+      Summarise in two bullets:
+
+      Monthly churn increased from 2.1% to 3.4% over the last quarter. Exit surveys cite pricing (38%), missing features (29%), and poor support response times (21%). Enterprise accounts (>$10K ARR) churn remains stable at 0.8%. The largest contributing segment is SMB accounts in their 4th-6th month.
+    reference_answer: "Monthly churn: 2.1%→3.4%; top reasons — pricing (38%), missing features (29%), slow support (21%). Enterprise churn stable at 0.8%; SMB accounts at months 4-6 are most at risk."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-architecture-review
+    usecase_id: summarise
+    title: Architecture review
+    prompt: |
+      Summarise the architecture review findings in three bullets:
+
+      The monolith handles 2,400 requests per second at peak. Response times degrade above 1,800 rps due to database connection contention. The team identified three extraction candidates: notification service (low coupling, 15% of traffic), user preferences (independent data, rarely changes), and search indexing (CPU-intensive, bursty). Recommended order: notifications first (lowest risk, highest independence), then preferences, then search.
+    reference_answer: "Monolith peaks at 2,400 rps; degrades above 1,800 rps (DB connection contention). Three extraction candidates: notifications (15% traffic, lowest risk), preferences (independent data), search (CPU-intensive). Recommended order: notifications → preferences → search."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-sla-report
+    usecase_id: summarise
+    title: SLA compliance report
+    prompt: |
+      Summarise in two bullets:
+
+      November uptime was 99.93% against a 99.95% SLA target. Two incidents contributed: a 22-minute database failover on Nov 8th and a 12-minute CDN outage on Nov 21st. Total SLA credits owed: $4,200 across 6 affected enterprise accounts. December uptime through the 20th is 99.99%.
+    reference_answer: "November: 99.93% uptime (missed 99.95% SLA); two incidents — 22-min DB failover (Nov 8) + 12-min CDN outage (Nov 21). $4,200 SLA credits across 6 enterprise accounts. December on track at 99.99%."
+    metadata: {provenance: hand-authored, verified: true}
+  - id: summarise-data-quality
+    usecase_id: summarise
+    title: Data quality report
+    prompt: |
+      Summarise in two bullets:
+
+      The data quality audit scanned 2.3 million customer records. 4.2% have missing email addresses, 1.8% have invalid phone formats, and 0.3% have duplicate account entries. The duplicate rate improved from 0.7% after last quarter's deduplication effort. Recommended next step: implement real-time validation on the registration form to prevent new invalid entries.
+    reference_answer: "2.3M records audited: 4.2% missing emails, 1.8% invalid phones, 0.3% duplicates (improved from 0.7%). Recommendation: add real-time registration form validation."
+    metadata: {provenance: hand-authored, verified: true}
+
+  # ── Extract JSON (10 examples exposed per evaluation) ──────────
+  - id: extract-invoice-102
+    usecase_id: extract-json
+    title: Invoice INV-102
+    prompt: |
+      Extract the invoice ID, vendor, amount, and currency from this invoice.
+
+      Invoice ID: INV-102
+      Vendor: ABC Technologies
+      Total due: USD 1250
+    schema: &invoice_schema
+      type: object
+      additionalProperties: false
+      properties:
+        invoice_id: {type: string}
+        vendor: {type: string}
+        amount: {type: number}
+        currency: {type: string}
+      required: [invoice_id, vendor, amount, currency]
+    reference_answer: {invoice_id: INV-102, vendor: ABC Technologies, amount: 1250, currency: USD}
+    metadata: {provenance: hand-authored smoke example, verified: true}
+  - id: extract-invoice-103
+    usecase_id: extract-json
+    title: Invoice INV-103
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-103
+      Vendor: Northwind Services
+      Total due: EUR 85.50
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-103, vendor: Northwind Services, amount: 85.5, currency: EUR}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-104
+    usecase_id: extract-json
+    title: Invoice INV-104
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-104
+      Vendor: Cedar Labs
+      Total due: GBP 0
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-104, vendor: Cedar Labs, amount: 0, currency: GBP}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-105
+    usecase_id: extract-json
+    title: Invoice INV-105
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-105
+      Vendor: Pinnacle Consulting Group
+      Total due: USD 7899.99
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-105, vendor: Pinnacle Consulting Group, amount: 7899.99, currency: USD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-106
+    usecase_id: extract-json
+    title: Invoice INV-106
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-106
+      Vendor: Meridian Data Systems
+      Total due: CAD 450.00
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-106, vendor: Meridian Data Systems, amount: 450, currency: CAD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-107
+    usecase_id: extract-json
+    title: Invoice INV-107
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-107
+      Vendor: Summit Analytics
+      Total due: JPY 125000
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-107, vendor: Summit Analytics, amount: 125000, currency: JPY}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-108
+    usecase_id: extract-json
+    title: Invoice INV-108
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-108
+      Vendor: Cloudbridge Solutions
+      Total due: EUR 2340.75
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-108, vendor: Cloudbridge Solutions, amount: 2340.75, currency: EUR}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-109
+    usecase_id: extract-json
+    title: Invoice INV-109
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-109
+      Vendor: TechForge Inc.
+      Total due: USD 15.00
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-109, vendor: "TechForge Inc.", amount: 15, currency: USD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-110
+    usecase_id: extract-json
+    title: Invoice INV-110
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-110
+      Vendor: Aurora DevOps
+      Total due: AUD 3100
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-110, vendor: Aurora DevOps, amount: 3100, currency: AUD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-111
+    usecase_id: extract-json
+    title: Invoice INV-111
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-111
+      Vendor: Quantum Infrastructure
+      Total due: CHF 999.50
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-111, vendor: Quantum Infrastructure, amount: 999.5, currency: CHF}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-112
+    usecase_id: extract-json
+    title: Invoice INV-112
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-112
+      Vendor: DataStream AI
+      Total due: USD 50000
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-112, vendor: DataStream AI, amount: 50000, currency: USD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-113
+    usecase_id: extract-json
+    title: Invoice INV-113
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-113
+      Vendor: NexGen Cloud
+      Total due: INR 87500
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-113, vendor: NexGen Cloud, amount: 87500, currency: INR}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-114
+    usecase_id: extract-json
+    title: Invoice INV-114
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-114
+      Vendor: Ironclad Security
+      Total due: GBP 12750.25
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-114, vendor: Ironclad Security, amount: 12750.25, currency: GBP}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-115
+    usecase_id: extract-json
+    title: Invoice INV-115
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-115
+      Vendor: Evergreen SaaS
+      Total due: USD 0.99
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-115, vendor: Evergreen SaaS, amount: 0.99, currency: USD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-116
+    usecase_id: extract-json
+    title: Invoice INV-116
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-116
+      Vendor: Apex Platform Co.
+      Total due: SGD 6200
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-116, vendor: "Apex Platform Co.", amount: 6200, currency: SGD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-117
+    usecase_id: extract-json
+    title: Invoice INV-117
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-117
+      Vendor: Blue Harbor Technologies
+      Total due: EUR 175.00
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-117, vendor: Blue Harbor Technologies, amount: 175, currency: EUR}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-118
+    usecase_id: extract-json
+    title: Invoice INV-118
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-118
+      Vendor: Redshift Dynamics
+      Total due: USD 28400
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-118, vendor: Redshift Dynamics, amount: 28400, currency: USD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-119
+    usecase_id: extract-json
+    title: Invoice INV-119
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-119
+      Vendor: Prism Logistics
+      Total due: BRL 15200.80
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-119, vendor: Prism Logistics, amount: 15200.8, currency: BRL}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-120
+    usecase_id: extract-json
+    title: Invoice INV-120
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-120
+      Vendor: Catalyst Engineering
+      Total due: USD 310.00
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-120, vendor: Catalyst Engineering, amount: 310, currency: USD}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}
+  - id: extract-invoice-121
+    usecase_id: extract-json
+    title: Invoice INV-121
+    prompt: |
+      Extract invoice_id, vendor, amount, and currency as raw JSON.
+      Invoice ID: INV-121
+      Vendor: Zenith Platforms
+      Total due: KRW 2500000
+    schema: *invoice_schema
+    reference_answer: {invoice_id: INV-121, vendor: Zenith Platforms, amount: 2500000, currency: KRW}
+    metadata: {provenance: hand-authored synthetic invoice, verified: true}

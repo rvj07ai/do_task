@@ -93,7 +93,7 @@ async def test_judge_api_error_returns_error() -> None:
     results = await judge.evaluate(_comparison())
 
     assert len(results) == 1
-    assert "API down" in (results[0].error or "")
+    assert results[0].error == "Judge could not evaluate this response; retry the review."
 
 
 @pytest.mark.asyncio
@@ -124,7 +124,8 @@ async def test_judge_uses_temperature_zero() -> None:
 
     call_kwargs = client.chat.completions.create.call_args
     assert call_kwargs.kwargs["temperature"] == 0.0
-    assert call_kwargs.kwargs["max_tokens"] == 512
+    assert call_kwargs.kwargs["max_tokens"] == 4096
+    assert call_kwargs.kwargs["response_format"] == {"type": "json_object"}
 
 
 @pytest.mark.asyncio

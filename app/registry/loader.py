@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from app.registry.models import (
+    DatasetConfig,
     EvaluatorConfig,
     EvaluatorsFile,
     ModelConfig,
@@ -24,6 +25,7 @@ class Registry:
     models: dict[str, ModelConfig] = field(default_factory=dict)
     usecases: dict[str, UseCaseConfig] = field(default_factory=dict)
     evaluators: dict[str, EvaluatorConfig] = field(default_factory=dict)
+    datasets: dict[str, DatasetConfig] = field(default_factory=dict)
 
     def enabled_models(self) -> dict[str, ModelConfig]:
         return {k: v for k, v in self.models.items() if v.enabled}
@@ -75,9 +77,30 @@ def load_registry(
 
     evaluators = {e.id: e for e in ef.evaluators}
 
+    datasets: dict[str, DatasetConfig] = {}
+    datasets_dir = config_dir / "datasets"
+    if datasets_dir.exists():
+        for path in sorted(datasets_dir.glob("*.yaml")):
+            dataset = DatasetConfig(**_load_yaml(path))
+            if dataset.id in datasets:
+                raise ValueError(f"Duplicate dataset ID '{dataset.id}'")
+            if any(example.usecase_id not in usecases for example in dataset.examples):
+                raise ValueError(f"Dataset '{dataset.id}' references an unknown use case")
+            datasets[dataset.id] = dataset
+
+    for uc in ucf.usecases:
+        if uc.dataset_id is not None and uc.dataset_id not in datasets:
+            raise ValueError(f"Use case '{uc.id}' references unknown dataset '{uc.dataset_id}'")
+        for evaluator_id in uc.evaluator_ids:
+            if evaluator_id not in eval_ids:
+                raise ValueError(
+                    f"Use case '{uc.id}' references unknown evaluator '{evaluator_id}'"
+                )
+
     return Registry(
         providers=providers,
         models=models,
         usecases=usecases,
         evaluators=evaluators,
+        datasets=datasets,
     )

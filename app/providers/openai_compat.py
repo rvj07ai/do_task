@@ -66,6 +66,8 @@ class OpenAICompatProvider:
 
         async with self._semaphore:
             try:
+                finish_reason: str | None = None
+                saw_content = False
                 response = await self._client.chat.completions.create(  # type: ignore[call-overload]
                     model=req.model,
                     messages=messages,
@@ -77,12 +79,11 @@ class OpenAICompatProvider:
                 )
                 async for chunk in response:
                     if chunk.choices and chunk.choices[0].delta.content:
+                        saw_content = True
                         yield Delta(text=chunk.choices[0].delta.content)
 
                     if chunk.choices and chunk.choices[0].finish_reason:
                         finish_reason = chunk.choices[0].finish_reason
-                    else:
-                        finish_reason = None
 
                     if chunk.usage:
                         yield Usage(
@@ -92,8 +93,14 @@ class OpenAICompatProvider:
 
                 if finish_reason:
                     yield Done(finish_reason=finish_reason)
-                else:
+                elif saw_content:
                     yield Done(finish_reason="stop")
+                else:
+                    yield Failed(
+                        category=ErrorCategory.upstream_error,
+                        retryable=True,
+                        message="Provider stream ended without a completion response",
+                    )
 
             except APITimeoutError as e:
                 yield Failed(category=ErrorCategory.timeout, retryable=True, message=str(e))

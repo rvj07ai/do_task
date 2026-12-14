@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Evaluation(BaseModel):
@@ -11,6 +11,7 @@ class Evaluation(BaseModel):
     scores: dict[str, int] = {}
     rationale: str = ""
     error: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 @runtime_checkable

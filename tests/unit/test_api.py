@@ -50,9 +50,25 @@ async def test_get_config(client: AsyncClient) -> None:
     assert "models" in data
     assert "usecases" in data
     assert "limits" in data
+    assert data["judge_model"]["id"] == "glm-5.3-flash"
     for m in data["models"]:
         assert m["provider"] != "fake"
-    assert len(data["models"]) == 7
+    assert len(data["models"]) == 4
+    assert all(model["id"] != "mistral-3-14b" for model in data["models"])
+    extract = next(item for item in data["usecases"] if item["id"] == "extract-json")
+    invoice = next(item for item in extract["examples"] if item["id"] == "extract-invoice-102")
+    assert invoice["schema"]["required"] == ["invoice_id", "vendor", "amount", "currency"]
+    assert invoice["reference_answer"]["invoice_id"] == "INV-102"
+    assert invoice["metadata"]["verified"] is True
+    assert {item["id"] for item in data["usecases"]} == {
+        "general",
+        "summarise",
+        "extract-json",
+    }
+    assert all(
+        len(item["examples"]) == (10 if item["dataset_id"] else 0)
+        for item in data["usecases"]
+    )
 
 
 @pytest.mark.asyncio
@@ -72,7 +88,7 @@ async def test_default_models_in_config(client: AsyncClient) -> None:
     defaults = [m for m in data["models"] if m.get("default")]
     assert len(defaults) == 2
     default_ids = {m["id"] for m in defaults}
-    assert default_ids == {"deepseek-v4-flash", "mistral-3-14b"}
+    assert default_ids == {"deepseek-v4-flash", "deepseek-v4-pro"}
 
 
 @pytest.mark.asyncio
@@ -360,6 +376,86 @@ async def test_evaluate_unfinished_run_400(client: AsyncClient) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_setup_app")
+async def test_decision_applies_schema_constraint_before_cost(client: AsyncClient) -> None:
+    import app.main as main_mod
+
+    s = main_mod.store
+    assert s is not None
+    await s.save_run(
+        {
+            "id": "r-decision-invoice",
+            "status": "completed",
+            "created_at": "2026-01-01T00:00:00Z",
+            "params": {"temperature": 0},
+            "invocations": [
+                {
+                    "id": "inv-valid",
+                    "model_id": "valid",
+                    "upstream_model": "valid-upstream",
+                    "status": "completed",
+                    "cost_usd": 0.03,
+                    "total_ms": 2100,
+                },
+                {
+                    "id": "inv-cheap-invalid",
+                    "model_id": "cheap-invalid",
+                    "upstream_model": "cheap-upstream",
+                    "status": "completed",
+                    "cost_usd": 0.01,
+                    "total_ms": 1800,
+                },
+            ],
+            "evaluations": [
+                {
+                    "invocation_id": "inv-valid",
+                    "scores": {"schema_valid": 1, "reference_field_accuracy_percent": 100},
+                },
+                {
+                    "invocation_id": "inv-cheap-invalid",
+                    "scores": {"schema_valid": 0, "reference_field_accuracy_percent": 75},
+                },
+            ],
+        }
+    )
+
+    response = await client.post(
+        "/api/runs/r-decision-invoice/decision",
+        json={"priority": "cost", "require_schema_pass": True, "monthly_volume": 1000},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["recommendation"] == "valid"
+    assert data["projected_cost_usd"] == pytest.approx(30.0)
+    assert data["integration"]["upstream_model"] == "valid-upstream"
+    assert any(item["model_id"] == "cheap-invalid" for item in data["excluded"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_setup_app")
+async def test_decision_abstains_without_cost(client: AsyncClient) -> None:
+    import app.main as main_mod
+
+    s = main_mod.store
+    assert s is not None
+    await s.save_run(
+        {
+            "id": "r-decision-unknown",
+            "status": "completed",
+            "created_at": "2026-01-01T00:00:00Z",
+            "invocations": [
+                {"id": "inv-unknown", "model_id": "unknown-cost", "status": "completed"}
+            ],
+        }
+    )
+    response = await client.post(
+        "/api/runs/r-decision-unknown/decision", json={"priority": "cost"}
+    )
+    assert response.status_code == 200
+    assert response.json()["recommendation"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_setup_app")
 async def test_get_run_non_blind(client: AsyncClient) -> None:
     import app.main as main_mod
 
@@ -411,3 +507,55 @@ async def test_create_run_streams_sse(client: AsyncClient) -> None:
     body = resp.text
     assert "event: comparison.started" in body
     assert "event: comparison.completed" in body
+
+
+@pytest.mark.asyncio
+async def test_invoice_snapshot_reference_and_missing_usage(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import app.main as main_mod
+    from app.providers.base import Delta, Done
+
+    example = next(
+        e
+        for e in main_mod.get_registry().datasets["starter"].examples
+        if e.id == "extract-invoice-102"
+    )
+    requests = []
+
+    class InvoiceProvider:
+        async def stream(self, req):
+            requests.append(req)
+            yield Delta(text=json.dumps(example.reference_answer))
+            yield Done(finish_reason="stop")
+
+    monkeypatch.setattr(main_mod, "build_provider_for_model", lambda *a, **k: InvoiceProvider())
+    for edited in (False, True):
+        response = await client.post(
+            "/api/runs",
+            json={
+                "model_ids": ["fake-fast", "fake-slow"],
+                "usecase_id": "extract-json",
+                "dataset_id": "starter",
+                "example_id": example.id,
+                "prompt": example.prompt.strip() + (" edited" if edited else ""),
+            },
+        )
+        assert response.status_code == 200
+        first_data = next(
+            line[6:] for line in response.text.splitlines() if line.startswith("data: ")
+        )
+        run_id = json.loads(first_data)["run_id"]
+        run = (await client.get(f"/api/runs/{run_id}")).json()
+        assert run["dataset_version"] == "2.0"
+        if edited:
+            assert run["evaluations"] == []
+        else:
+            assert len(run["evaluations"]) == 2
+            for evaluation in run["evaluations"]:
+                assert evaluation["scores"]["reference_field_accuracy_percent"] == 100
+        assert all(inv["cost_usd"] is None for inv in run["invocations"])
+    assert len(requests) == 4
+    assert all(len(req.messages) == 1 for req in requests)

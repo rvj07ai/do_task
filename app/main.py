@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from app.cache import CachedProvider, InferenceCache
+from app.decision import recommend
+from app.evaluators.deterministic_json import evaluate_json_output
 from app.evaluators.judge import LLMJudge
 from app.guards.limits import check_input_length, check_model_count
 from app.guards.ratelimit import RateLimiter
@@ -102,7 +104,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     yield
 
 
-app = FastAPI(title="Model FOMO Playground", lifespan=lifespan)
+app = FastAPI(title="ModelLens", lifespan=lifespan)
 
 
 def _get_client_ip(request: Request) -> str:
@@ -146,21 +148,53 @@ async def get_config() -> JSONResponse:
             "default": m.default,
         }
         for m in reg.enabled_models().values()
-        if m.provider != "fake"
+        if m.provider != "fake" and not m.judge_only
     ]
     usecases = [
         {
             "id": uc.id,
             "label": uc.label,
+            "description": uc.description,
             "system_prompt": uc.system_prompt,
             "sample_prompt": uc.sample_prompt,
             "default_params": uc.default_params,
+            "dataset_id": uc.dataset_id,
+            "input_kind": uc.input_kind,
+            "renderer_kind": uc.renderer_kind,
+            "criteria": uc.criteria,
+            "examples": [
+                {
+                    "id": example.id,
+                    "title": example.title,
+                    "prompt": example.prompt,
+                    "schema": example.json_schema,
+                    "reference_answer": example.reference_answer,
+                    "metadata": example.metadata,
+                    "dataset_version": dataset.version,
+                }
+                for dataset in reg.datasets.values()
+                if dataset.id == uc.dataset_id
+                for example in [
+                    item for item in dataset.examples if item.usecase_id == uc.id
+                ][: dataset.max_examples_per_usecase]
+            ],
         }
         for uc in reg.usecases.values()
     ]
     return JSONResponse(
         content={
             "models": models,
+            "judge_model": (
+                {
+                    "id": reg.evaluators["judge-v1"].judge_model_id,
+                    "display_name": reg.models[
+                        reg.evaluators["judge-v1"].judge_model_id
+                    ].display_name,
+                }
+                if reg.evaluators.get("judge-v1")
+                and reg.evaluators["judge-v1"].judge_model_id in reg.models
+                else None
+            ),
             "usecases": usecases,
             "limits": {
                 "max_models": settings.max_models,
@@ -186,7 +220,7 @@ async def list_models() -> JSONResponse:
             "output_price_per_m": m.output_price_per_m,
         }
         for m in reg.enabled_models().values()
-        if m.provider != "fake"
+        if m.provider != "fake" and not m.judge_only
     ]
     return JSONResponse(content={"models": models})
 
@@ -200,6 +234,9 @@ class RunRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1, le=16384)
     blind: bool = False
     use_cache: bool = False
+    usecase_id: str | None = None
+    dataset_id: str | None = None
+    example_id: str | None = None
 
 
 SHARED_PARAMS = ("temperature", "top_p", "max_tokens")
@@ -211,6 +248,8 @@ def _serialize_run(
     invocations: list[InvocationState],
     status: str,
     blind: bool = False,
+    reference_schema: dict[str, Any] | None = None,
+    reference_answer: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": run_id,
@@ -219,6 +258,16 @@ def _serialize_run(
         "model_ids": body.model_ids,
         "params": {p: getattr(body, p) for p in SHARED_PARAMS if getattr(body, p) is not None},
         "blind": blind,
+        "usecase_id": body.usecase_id,
+        "dataset_id": body.dataset_id,
+        "example_id": body.example_id,
+        "dataset_version": (
+            get_registry().datasets[body.dataset_id].version
+            if body.dataset_id in get_registry().datasets
+            else None
+        ),
+        "reference_schema": reference_schema,
+        "reference_answer": reference_answer,
         "status": status,
         "created_at": datetime.datetime.now(tz=datetime.UTC).isoformat(),
         "invocations": [
@@ -226,7 +275,13 @@ def _serialize_run(
                 "id": inv.id,
                 "model_id": inv.model_id,
                 "upstream_model": inv.model_cfg.upstream_model,
+                "effective_params": (
+                    inv.request.model_dump(exclude={"messages", "model"}, exclude_none=True)
+                    if inv.request
+                    else {}
+                ),
                 "status": inv.status,
+                "error_message": inv.error_message,
                 "ttft_ms": inv.ttft_ms,
                 "total_ms": inv.total_ms,
                 "input_tokens": inv.input_tokens,
@@ -252,6 +307,27 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
 
     reg = get_registry()
     enabled = reg.enabled_models()
+
+    reference_schema: dict[str, Any] | None = None
+    reference_answer: dict[str, Any] | None = None
+    if body.usecase_id is not None:
+        usecase = reg.usecases.get(body.usecase_id)
+        if usecase is None:
+            return JSONResponse(content={"error": "Unknown use case"}, status_code=400)  # type: ignore[return-value]
+        if body.dataset_id is not None and body.dataset_id != usecase.dataset_id:
+            return JSONResponse(
+                content={"error": "Dataset does not match use case"}, status_code=400
+            )  # type: ignore[return-value]
+        if body.example_id is not None and usecase.dataset_id is not None:
+            dataset = reg.datasets[usecase.dataset_id]
+            example = next((item for item in dataset.examples if item.id == body.example_id), None)
+            if example is None or example.usecase_id != body.usecase_id:
+                return JSONResponse(content={"error": "Unknown starter example"}, status_code=400)  # type: ignore[return-value]
+            # Reference checks are only valid while the user retains the exact example prompt.
+            if body.prompt.strip() == example.prompt.strip():
+                reference_schema = example.json_schema
+                if isinstance(example.reference_answer, dict):
+                    reference_answer = example.reference_answer
 
     for mid in body.model_ids:
         if mid not in enabled:
@@ -330,6 +406,7 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
             top_p=float(req_top_p) if req_top_p is not None else None,
             max_tokens=int(req_max_tokens) if req_max_tokens is not None else None,
         )
+        inv.request = requests_map[mid]
 
     queue = await run_comparison(run_id, invocations, requests_map, settings.model_timeout_s)
 
@@ -367,7 +444,39 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
                 s = get_store()
                 comp = _active_comparisons_ref().get(run_id)
                 status = comp.status if comp else "completed"
-                run_record = _serialize_run(run_id, body, all_invocations, status, blind)
+                run_record = _serialize_run(
+                    run_id,
+                    body,
+                    all_invocations,
+                    status,
+                    blind,
+                    reference_schema,
+                    reference_answer,
+                )
+                if body.usecase_id:
+                    configured_usecase = get_registry().usecases.get(body.usecase_id)
+                    if configured_usecase:
+                        run_record["evaluator_id"] = configured_usecase.default_evaluator_id
+                        if (
+                            configured_usecase.default_evaluator_id == "deterministic-json-v1"
+                            and reference_schema is not None
+                        ):
+                            run_record["evaluations"] = [
+                                evaluate_json_output(
+                                    invocation_id=invocation.get("id", ""),
+                                    model_id=invocation.get("model_id", ""),
+                                    output=invocation.get("output_text", ""),
+                                    schema=reference_schema,
+                                    reference_answer=reference_answer,
+                                ).model_dump()
+                                for invocation in run_record["invocations"]
+                                if invocation.get("status") == "completed"
+                            ]
+                            run_record["evaluator_version"] = (
+                                get_registry().evaluators["deterministic-json-v1"].rubric_version
+                            )
+                        elif configured_usecase.default_evaluator_id == "deterministic-json-v1":
+                            run_record["evaluations"] = []
                 await s.save_run(run_record)
                 return
             if blind and hasattr(event, "model_id"):
@@ -415,11 +524,11 @@ async def retry_invocation(invocation_id: str, request: Request) -> StreamingRes
             status_code=404,
         )
 
-    messages: list[Message] = []
-    req = InferenceRequest(
-        messages=messages,
-        model=inv.model_cfg.upstream_model,
-    )
+    req = inv.request
+    if req is None:
+        return JSONResponse(
+            content={"error": "Original inference request is unavailable"}, status_code=409
+        )  # type: ignore[return-value]
 
     queue = await run_single_retry(inv, req, run_id, settings.model_timeout_s)
 
@@ -472,8 +581,9 @@ async def get_run(run_id: str) -> JSONResponse:
     if vote:
         result["vote"] = vote
     if run.get("blind") and not vote:
-        for inv in result.get("invocations", []):
-            inv["model_id"] = None
+        result["invocations"] = [
+            {**inv, "model_id": None} for inv in result.get("invocations", [])
+        ]
         result["model_ids"] = [None] * len(result.get("model_ids", []))
     return JSONResponse(content=result)
 
@@ -489,6 +599,8 @@ async def list_runs(cursor: str | None = None, limit: int = 20) -> JSONResponse:
             {
                 "id": r["id"],
                 "prompt": r.get("prompt", "")[:100],
+                "usecase_id": r.get("usecase_id"),
+                "dataset_id": r.get("dataset_id"),
                 "model_ids": r.get("model_ids", []),
                 "status": r.get("status", "unknown"),
                 "created_at": r.get("created_at"),
@@ -503,6 +615,14 @@ class VoteRequest(BaseModel):
     outcome: str = Field(pattern=r"^(winner|tie|all_bad)$")
     winner_invocation_id: str | None = None
     reason: str | None = None
+
+
+class DecisionRequest(BaseModel):
+    priority: str = Field(default="cost", pattern=r"^(cost|speed|quality)$")
+    tie_breakers: list[str] = Field(default_factory=list, max_length=2)
+    minimum_score: float | None = Field(default=None, ge=0)
+    require_schema_pass: bool = False
+    monthly_volume: int = Field(default=100_000, ge=0, le=10_000_000_000)
 
 
 @app.post("/api/runs/{run_id}/vote")
@@ -532,6 +652,27 @@ async def vote_run(run_id: str, body: VoteRequest, request: Request) -> JSONResp
     return JSONResponse(content={"status": "ok", "vote": vote})
 
 
+@app.post("/api/runs/{run_id}/decision")
+async def decide_run(run_id: str, body: DecisionRequest) -> JSONResponse:
+    run = get_store().get_run(run_id)
+    if not run:
+        return JSONResponse(content={"error": "Run not found"}, status_code=404)
+    if run.get("status") not in ("completed", "partial"):
+        return JSONResponse(
+            content={"error": "Cannot decide on unfinished comparison"}, status_code=400
+        )
+    return JSONResponse(
+        content=recommend(
+            run,
+            priority=body.priority,
+            tie_breakers=body.tie_breakers,
+            minimum_score=body.minimum_score,
+            require_schema_pass=body.require_schema_pass,
+            monthly_volume=body.monthly_volume,
+        )
+    )
+
+
 @app.post("/api/runs/{run_id}/evaluate")
 async def evaluate_run(run_id: str, request: Request) -> JSONResponse:
     rl = _check_rate_limit(request)
@@ -549,7 +690,66 @@ async def evaluate_run(run_id: str, request: Request) -> JSONResponse:
         )
 
     reg = get_registry()
+    evaluator_id = run.get("evaluator_id")
+    if evaluator_id == "deterministic-json-v1":
+        eval_cfg = reg.evaluators.get(evaluator_id)
+        if eval_cfg is None:
+            return JSONResponse(
+                content={"error": "No deterministic evaluator configured"}, status_code=500
+            )
+        if run.get("reference_schema") is None:
+            run["evaluations"] = []
+            await s.save_run(run)
+            return JSONResponse(
+                content={
+                    "evaluations": [],
+                    "evaluator_id": eval_cfg.id,
+                    "evaluator_version": eval_cfg.rubric_version,
+                    "notice": (
+                        "Deterministic JSON checks require a reference schema "
+                        "from a starter example."
+                    ),
+                }
+            )
+        evaluations = []
+        for inv in run.get("invocations", []):
+            if inv.get("status") != "completed":
+                continue
+            evaluations.append(
+                evaluate_json_output(
+                    invocation_id=inv.get("id", ""),
+                    model_id=inv.get("model_id", ""),
+                    output=inv.get("output_text", ""),
+                    schema=run.get("reference_schema"),
+                    reference_answer=run.get("reference_answer"),
+                )
+            )
+        run["evaluations"] = [e.model_dump() for e in evaluations]
+        run["evaluator_id"] = eval_cfg.id
+        run["evaluator_version"] = eval_cfg.rubric_version
+        await s.save_run(run)
+        return JSONResponse(
+            content={
+                "evaluations": [e.model_dump() for e in evaluations],
+                "evaluator_id": eval_cfg.id,
+                "evaluator_version": eval_cfg.rubric_version,
+            }
+        )
+
     eval_cfg = reg.evaluators.get("judge-v1")
+    usecase_cfg = reg.usecases.get(run.get("usecase_id", ""))
+    if eval_cfg and usecase_cfg and usecase_cfg.criteria:
+        rubric_lines = "\n".join(f"- {criterion}" for criterion in usecase_cfg.criteria)
+        eval_cfg = eval_cfg.model_copy(
+            update={
+                "criteria": usecase_cfg.criteria,
+                "rubric_text": (
+                    "Evaluate the response on these criteria from 1-10 each:\n"
+                    f"{rubric_lines}\nReturn valid JSON with these score keys and "
+                    "a short rationale."
+                ),
+            }
+        )
     if not eval_cfg or not eval_cfg.judge_model_id:
         return JSONResponse(
             content={"error": "No judge evaluator configured"},

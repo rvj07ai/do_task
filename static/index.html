@@ -1,109 +1,174 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Model FOMO Playground</title>
-    <link rel="stylesheet" href="styles.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ModelLens</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔍</text></svg>">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="container">
-        <header class="top-bar">
-            <h1>Model FOMO Playground</h1>
-            <button id="history-btn" class="btn-secondary">History</button>
-        </header>
-        <p class="subtitle">Compare LLM responses side by side</p>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Use case navigation">
+      <div class="brand-mark">🔍</div>
+      <div class="brand-lockup">
+        <div class="brand-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></div>
+        <div><div class="brand-name">ModelLens</div><div class="brand-subtitle">Find the right model for your workload.</div></div>
+      </div>
+      <select id="preset-select" class="hidden" aria-hidden="true"></select>
+      <div class="sidebar-title usecase-title">USE CASES</div>
+      <nav id="usecase-nav" class="usecase-nav" aria-label="Use cases"></nav>
+      <div class="sidebar-spacer"></div>
+    </aside>
 
-        <div id="main-view">
-            <div class="controls">
-                <div>
-                    <label>Models to compare (2–4)</label>
-                    <div id="model-box" class="model-box">
-                        <select id="model-picker" class="model-picker-inline">
-                            <option value="">+ Add…</option>
-                        </select>
-                    </div>
-                </div>
+    <main class="main-column">
+      <div id="main-view">
+        <section class="workspace-heading">
+          <div>
+            <div class="breadcrumb">USE CASE <span>/</span> <strong id="workspace-label">General</strong></div>
+            <h2 id="workspace-title">Evaluate models on general knowledge questions</h2>
+            <p id="workspace-description">Compare outputs, evaluate quality, then decide.</p>
+          </div>
+          <div class="heading-actions">
+            <button id="cancel-btn" class="btn-cancel hidden" type="button">Cancel</button>
+            <button id="batch-cancel" type="button" class="btn-cancel" hidden>Cancel</button>
+            <button id="batch-start" type="button" aria-describedby="batch-preview" hidden>Compare &amp; evaluate</button>
+            <button id="send-btn" type="button" aria-describedby="batch-preview">Compare &amp; evaluate</button>
+            <button id="judge-btn" class="btn-secondary" type="button" hidden>Run AI review <span class="btn-hint">(extra cost)</span></button>
+            <button id="reset-btn" class="btn-secondary" type="button" title="Reset to defaults" aria-label="Reset to defaults">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 2 8"/></svg> Reset
+            </button>
+          </div>
+        </section>
 
-                <div>
-                    <label for="preset-select">Use case</label>
-                    <select id="preset-select">
-                        <option value="">— None —</option>
-                    </select>
-                </div>
+        <!-- Section 1: Setup (collapsible) -->
+        <details id="setup-section" class="collapsible-section" open>
+          <summary class="section-header">
+            <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
+            <span class="section-title">Setup</span>
+            <span class="section-desc">Input source · Models · Prompt · Goal</span>
+          </summary>
+          <div class="section-body">
+            <div class="section-kicker">INPUT SOURCE</div>
+            <div class="source-switch" role="group" aria-label="Input source">
+              <button id="starter-source-btn" class="source-button active" type="button">Starter example</button>
+              <button id="custom-source-btn" class="source-button" type="button">Custom input</button>
+              <button id="dataset-source-btn" class="source-button" type="button">Platform dataset</button>
+              <button class="source-button source-button-byod" type="button" disabled title="Bring your own dataset — coming soon">BYOD <span class="byod-badge">coming soon</span></button>
+            </div>
+            <p id="input-guidance" class="field-help input-guidance">Choose a starter example or switch to Custom input to write your own workload or choose from Platform dataset.</p>
+            <select id="batch-scope" class="hidden"><option value="single">single</option><option value="all">all</option></select>
 
-                <div>
-                    <label for="prompt-input">Prompt</label>
-                    <textarea id="prompt-input" rows="4" placeholder="What is Apple company about? Give a brief summary."></textarea>
-                </div>
-
-                <details id="advanced-controls" class="advanced-controls">
-                    <summary class="advanced-toggle">Advanced Controls</summary>
-                    <div class="advanced-body">
-                        <div>
-                            <label for="system-input">System prompt <span class="hint">(set by use case, or write your own)</span></label>
-                            <textarea id="system-input" rows="2" placeholder="You are a helpful assistant..."></textarea>
-                        </div>
-
-                        <div class="params-row">
-                            <div class="param-group">
-                                <label for="param-temperature">Temperature <span class="param-default" id="default-temperature"></span></label>
-                                <input type="number" id="param-temperature" min="0" max="2" step="0.1" placeholder="default">
-                            </div>
-                            <div class="param-group">
-                                <label for="param-top-p">Top P <span class="param-default" id="default-top-p"></span></label>
-                                <input type="number" id="param-top-p" min="0" max="1" step="0.05" placeholder="1.0">
-                            </div>
-                            <div class="param-group">
-                                <label for="param-max-tokens">Max tokens <span class="param-default" id="default-max-tokens"></span></label>
-                                <input type="number" id="param-max-tokens" min="1" max="16384" step="1" placeholder="model default">
-                            </div>
-                        </div>
-
-                    </div>
-                </details>
-
-                <div class="row">
-                    <label class="blind-label">
-                        <input type="checkbox" id="blind-mode"> Blind mode
-                    </label>
-                    <button id="send-btn">Compare</button>
-                    <button id="cancel-btn" class="btn-cancel hidden">Cancel</button>
-                    <button id="reset-btn" class="btn-secondary hidden">Reset</button>
-                </div>
+            <!-- Row 1: Example selector + Models side by side -->
+            <div class="setup-row-2col">
+              <div id="example-field" class="field">
+                <label for="example-select">Example <span class="hint" id="example-hint"></span></label>
+                <select id="example-select"><option value="">— Select —</option></select>
+              </div>
+              <div class="field">
+                <label for="model-picker">Models <span class="hint">2–4 required</span></label>
+                <div id="model-box" class="model-box"><select id="model-picker" class="model-picker-inline" aria-label="Add model"><option value="">+ Add model</option></select></div>
+                <div class="field-help">Prices: USD / 1M input / output tokens.</div>
+              </div>
             </div>
 
-            <div id="summary-strip" class="summary-strip hidden"></div>
+            <!-- Row 2: Prompt + Goals side by side -->
+            <div class="setup-row-2col setup-row-prompt">
+              <div class="field">
+                <label for="prompt-input">Source / prompt</label>
+                <textarea readonly id="prompt-input" rows="6" placeholder="Describe the workload or paste the source you want to compare."></textarea>
+              </div>
+              <div class="goals-panel">
+                <label class="goal">What matters most?
+                  <select id="goal">
+                    <option value="quality">Best answer</option>
+                    <option value="latency">Faster replies</option>
+                    <option value="cost">Lower cost</option>
+                    <option value="compare">Compare only</option>
+                  </select>
+                </label>
+                <label class="goal">If tied, prefer
+                  <select id="tie-breaker">
+                    <option value="quality">Best answer</option>
+                    <option value="latency">Faster replies</option>
+                    <option value="cost">Lower cost</option>
+                    <option value="none">Keep as tie</option>
+                  </select>
+                </label>
+                <label class="blind-label"><input type="checkbox" id="blind-mode"> Blind comparison</label>
+              </div>
+            </div>
+
+            <div id="advanced-controls" hidden>
+              <textarea id="system-input"></textarea>
+              <input type="number" id="param-temperature">
+              <input type="number" id="param-top-p">
+              <input type="number" id="param-max-tokens">
+              <span id="default-temperature"></span>
+              <span id="default-top-p"></span>
+              <span id="default-max-tokens"></span>
+            </div>
+            <p id="batch-preview" class="field-help"></p>
+            <div id="draft-status" class="draft-status" aria-live="polite"></div>
+          </div>
+        </details>
+
+        <!-- Section 2: Responses (collapsible) -->
+        <details id="responses-section" class="collapsible-section result-section" data-section="responses">
+          <summary class="section-header">
+            <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
+            <span class="section-title">Responses</span>
+            <span class="section-desc" id="responses-desc">Run a comparison to see model responses.</span>
+          </summary>
+          <div class="section-body">
             <div id="panels-grid" class="panels-grid"></div>
-
             <div id="vote-bar" class="vote-bar hidden">
-                <div class="vote-buttons" id="vote-buttons"></div>
-                <div class="vote-row">
-                    <input type="text" id="vote-reason" placeholder="Reason (optional)" class="vote-reason">
-                    <button id="vote-tie" class="btn-secondary">Tie</button>
-                    <button id="vote-bad" class="btn-secondary">All bad</button>
-                </div>
+              <div class="vote-question">Which response better solves your task?</div>
+              <div class="vote-buttons" id="vote-buttons"></div>
+              <div class="vote-row">
+                <input type="text" id="vote-reason" placeholder="Reason (optional)" class="vote-reason">
+                <button id="vote-tie" class="btn-secondary" type="button">Tie</button>
+                <button id="vote-bad" class="btn-secondary" type="button">Neither</button>
+              </div>
+              <div class="field-help">Human preference is not verified correctness.</div>
             </div>
+          </div>
+        </details>
 
+        <!-- Section 3: Evaluation (collapsible) -->
+        <details id="evaluation-section" class="collapsible-section result-section" data-section="evaluation">
+          <summary class="section-header">
+            <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
+            <span class="section-title">Evaluation</span>
+            <span class="section-desc">Quality, latency &amp; cost · Judge: <span id="judge-model-label">loading</span></span>
+          </summary>
+          <div class="section-body">
             <div id="judge-panel" class="judge-panel hidden">
-                <div class="judge-header">
-                    <span>Advisory Judge</span>
-                    <button id="judge-btn" class="btn-secondary">Ask the judge</button>
-                </div>
-                <div id="judge-results"></div>
+              <div id="judge-results"></div>
             </div>
+            <div id="evaluation-empty" class="empty-state">Run a comparison to see evaluation evidence.</div>
+          </div>
+        </details>
 
-            <div id="status"></div>
-        </div>
+        <!-- Section 4: Decision (collapsible) -->
+        <details id="decision-section" class="collapsible-section result-section" data-section="decision">
+          <summary class="section-header">
+            <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
+            <span class="section-title">Decision</span>
+            <span class="section-desc">Model recommendation for this run</span>
+          </summary>
+          <div class="section-body">
+            <p class="field-help section-note">Based on this completed comparison only. No global ranking.</p>
+            <div id="decision-content" class="empty-state">Compare models to see a recommendation.</div>
+          </div>
+        </details>
 
-        <div id="history-view" class="hidden">
-            <button id="back-btn" class="btn-secondary">Back</button>
-            <h2>History</h2>
-            <div id="history-list"></div>
-            <button id="history-more" class="btn-secondary hidden">Load more</button>
-        </div>
-    </div>
+        <section id="batch-results" aria-label="Dataset evaluation" hidden></section>
+        <div id="status" role="status" aria-live="polite"></div>
+      </div>
 
-    <script type="module" src="app.js"></script>
+    </main>
+  </div>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

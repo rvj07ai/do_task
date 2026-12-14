@@ -49,6 +49,8 @@ class InvocationState:
     error_category: str | None = None
     error_message: str | None = None
     ignored_params: list[str] = field(default_factory=list)
+    request: InferenceRequest | None = field(default=None, repr=False)
+    usage_received: bool = False
 
 
 @dataclass
@@ -127,6 +129,7 @@ async def _run_one_invocation(
                         )
 
                     elif isinstance(event, Usage):
+                        invocation.usage_received = True
                         invocation.input_tokens = event.input_tokens
                         invocation.output_tokens = event.output_tokens
 
@@ -140,6 +143,8 @@ async def _run_one_invocation(
                             cfg.output_price_per_m,
                         )
                         invocation.status = "completed"
+                        if not invocation.usage_received:
+                            invocation.cost_usd = None
                         await queue.put(
                             InvocationCompleted(
                                 run_id=run_id,
@@ -192,6 +197,19 @@ async def _run_one_invocation(
                                 input_tokens=invocation.input_tokens,
                                 output_tokens=invocation.output_tokens,
                                 cost_usd=invocation.cost_usd,
+                            )
+                        )
+                    else:
+                        invocation.status = "failed"
+                        invocation.error_category = "upstream_error"
+                        invocation.error_message = "Provider returned an empty response"
+                        await queue.put(
+                            InvocationFailed(
+                                run_id=run_id,
+                                invocation_id=invocation.id,
+                                category="upstream_error",
+                                retryable=True,
+                                message="Provider returned an empty response",
                             )
                         )
                     return
@@ -364,6 +382,7 @@ async def run_single_retry(
     invocation.input_tokens = 0
     invocation.output_tokens = 0
     invocation.cost_usd = None
+    invocation.usage_received = False
     invocation.error_category = None
     invocation.error_message = None
 

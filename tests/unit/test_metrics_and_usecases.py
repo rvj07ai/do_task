@@ -214,13 +214,32 @@ def test_usecase_yaml_valid() -> None:
     assert len(data.usecases) == 1
 
 
+def test_starter_dataset_covers_all_configured_usecases() -> None:
+    from app.registry.loader import load_registry
+
+    registry = load_registry(Path("config"), api_keys={"DO_MODEL_ACCESS_KEY": "test-key"})
+    assert set(registry.usecases) == {
+        "general",
+        "summarise",
+        "extract-json",
+    }
+    assert all(
+        sum(
+            example.usecase_id == usecase_id
+            for example in registry.datasets["starter"].examples
+        )
+        == 20
+        for usecase_id in ("general", "summarise", "extract-json")
+    )
+
+
 def test_all_models_load_with_pricing() -> None:
     from app.registry.loader import load_registry
 
     reg = load_registry(Path("config"), api_keys={"DO_MODEL_ACCESS_KEY": "test-key"})
     enabled = reg.enabled_models()
     real_models = {k: v for k, v in enabled.items() if v.provider != "fake"}
-    assert len(real_models) == 7
+    assert len(real_models) == 4
 
     for mid, m in real_models.items():
         assert m.input_price_per_m is not None, f"{mid} missing input price"
@@ -231,7 +250,7 @@ def test_all_models_load_with_pricing() -> None:
     defaults = [m for m in real_models.values() if m.default]
     assert len(defaults) == 2
     default_ids = {m.id for m in defaults}
-    assert default_ids == {"deepseek-v4-flash", "mistral-3-14b"}
+    assert default_ids == {"deepseek-v4-flash", "deepseek-v4-pro"}
 
 
 def test_model_cost_values() -> None:
@@ -242,12 +261,9 @@ def test_model_cost_values() -> None:
 
     expected = {
         "deepseek-v4-flash": (0.14, 0.28),
-        "mistral-3-14b": (0.20, 0.20),
-        "glm-5.3-flash": (0.15, 0.50),
-        "deepseek-v4.1-flash": (0.30, 1.20),
-        "kimi-k2.6": (0.95, 4.00),
-        "qwen3-max": (2.00, 6.00),
         "deepseek-v4-pro": (1.32, 3.96),
+        "deepseek-v4.1-flash": (0.30, 1.20),
+        "glm-5.3-flash": (0.15, 0.50),
     }
     for mid, (inp, out) in expected.items():
         m = enabled[mid]
@@ -259,11 +275,10 @@ def test_usecase_loads_from_config() -> None:
     from app.registry.loader import load_registry
 
     reg = load_registry(Path("config"))
-    assert len(reg.usecases) == 4
+    assert len(reg.usecases) == 3
+    assert "general" in reg.usecases
     assert "summarise" in reg.usecases
     assert "extract-json" in reg.usecases
-    assert "code" in reg.usecases
-    assert "reasoning" in reg.usecases
 
 
 def test_usecase_unknown_evaluator_rejected_via_loader(tmp_path: Path) -> None:

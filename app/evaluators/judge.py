@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import suppress
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 
 from app.evaluators.base import Evaluation
 from app.registry.models import EvaluatorConfig
@@ -34,6 +35,9 @@ def _extract_json(text: str) -> dict[str, Any]:
     text = text.strip()
     # Strip <think>...</think> tags (DeepSeek reasoning)
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    # Strip other common reasoning wrappers
+    text = re.sub(r"<\|think\|>.*?<\|/think\|>", "", text, flags=re.DOTALL).strip()
+    text = re.sub(r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL).strip()
     # Strip markdown fences: ```json ... ``` or ``` ... ```
     fence_match = re.search(r"```(?:json)?\s*\n?(.*?)\n?\s*```", text, re.DOTALL)
     if fence_match:
@@ -47,12 +51,14 @@ def _extract_json(text: str) -> dict[str, Any]:
         if last_brace == -1:
             raise json.JSONDecodeError("No closing brace", text, 0)
         text = text[brace : last_brace + 1]
-    # Try parsing; on failure, try removing trailing commas
+    # Try parsing; on failure, try removing trailing commas and fixing common issues
     try:
         return json.loads(text)  # type: ignore[no-any-return]
     except json.JSONDecodeError:
         cleaned = re.sub(r",\s*}", "}", text)
         cleaned = re.sub(r",\s*]", "]", cleaned)
+        # Strip single-line comments (// ...)
+        cleaned = re.sub(r"//[^\n]*", "", cleaned)
         return json.loads(cleaned)  # type: ignore[no-any-return]
 
 
@@ -89,40 +95,88 @@ class LLMJudge:
             )
 
             try:
-                resp = await self.client.chat.completions.create(
-                    model=self.judge_model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": "You are an impartial judge evaluating LLM responses.",
-                        },
-                        {"role": "user", "content": judge_prompt},
-                    ],
-                    temperature=0.0,
-                    max_tokens=512,
-                )
-                raw = resp.choices[0].message.content or ""
-                parsed = _extract_json(raw)
-                score_keys = (
+                raw = ""
+                parsed: dict[str, Any] | None = None
+                judge_attempts = 0
+                for attempt in range(2):
+                    judge_attempts = attempt + 1
+                    retry_instruction = (
+                        "\nReturn only the JSON object now. Do not include reasoning, "
+                        "markdown, or any text outside the object."
+                        if attempt
+                        else ""
+                    )
+                    request_kwargs = {
+                        "model": self.judge_model,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": (
+                                    "You are an impartial judge evaluating LLM responses. "
+                                    "Return a JSON object only."
+                                ),
+                            },
+                            {"role": "user", "content": judge_prompt + retry_instruction},
+                        ],
+                        "temperature": 0.0,
+                        "max_tokens": 4096,
+                        "response_format": {"type": "json_object"},
+                    }
+                    try:
+                        resp = await self.client.chat.completions.create(**request_kwargs)
+                    except APIStatusError as exc:
+                        if exc.status_code != 400 or "response_format" not in str(exc).lower():
+                            raise
+                        request_kwargs.pop("response_format")
+                        resp = await self.client.chat.completions.create(**request_kwargs)
+                    message = resp.choices[0].message
+                    raw = message.content or getattr(message, "reasoning_content", "") or ""
+                    logger.debug("Judge raw response for %s: %s", model_id, raw[:1000])
+                    try:
+                        parsed = _extract_json(raw)
+                        break
+                    except json.JSONDecodeError:
+                        if attempt == 1:
+                            raise
+                        logger.info("Retrying empty or invalid judge response for %s", model_id)
+                assert parsed is not None
+                score_keys = tuple(self.config.criteria) or (
                     "helpfulness",
                     "correctness",
                     "instruction_following",
                     "concision",
                 )
-                scores: dict[str, int] = {k: int(parsed[k]) for k in score_keys if k in parsed}
+                scores: dict[str, int] = {}
+                for k in score_keys:
+                    if k in parsed:
+                        with suppress(ValueError, TypeError):
+                            scores[k] = int(float(str(parsed[k])))
+                if self.config.criteria and set(scores) != set(score_keys):
+                    raise ValueError(
+                        "Judge must return every rubric criterion; "
+                        f"got {set(scores)}, expected {set(score_keys)}"
+                    )
                 results.append(
                     Evaluation(
                         invocation_id=inv_id,
                         model_id=model_id,
                         scores=scores,
                         rationale=parsed.get("rationale", ""),
+                        details={
+                            "evaluator_model": self.judge_model,
+                            "rubric_version": self.config.rubric_version,
+                            "criteria": list(score_keys),
+                            "evidence_kind": "advisory",
+                            "judge_attempts": judge_attempts,
+                        },
                     )
                 )
             except json.JSONDecodeError:
                 logger.warning(
-                    "Judge returned unparseable response for %s: %s",
+                    "Judge returned unparseable JSON for %s (model=%s): %s",
+                    inv_id,
                     model_id,
-                    raw[:500] if raw else "(empty)",
+                    raw[:800] if raw else "(empty)",
                 )
                 results.append(
                     Evaluation(
@@ -131,13 +185,13 @@ class LLMJudge:
                         error="Judge returned invalid JSON",
                     )
                 )
-            except Exception as e:
+            except Exception:
                 logger.exception("Judge error for %s", inv_id)
                 results.append(
                     Evaluation(
                         invocation_id=inv_id,
                         model_id=model_id,
-                        error=str(e),
+                        error="Judge could not evaluate this response; retry the review.",
                     )
                 )
 

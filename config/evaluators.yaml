@@ -1,8 +1,12 @@
 evaluators:
+  - id: deterministic-json-v1
+    type: deterministic_json
+    rubric_version: "1.0"
   - id: judge-v1
     type: llm_judge
-    judge_model_id: deepseek-v4-flash
+    judge_model_id: glm-5.3-flash
     rubric_version: "1.0"
+    criteria: [helpfulness, correctness, instruction_following, concision]
     rubric_text: |
       Evaluate the assistant's response to the given prompt on these criteria (1-10 each):
       - helpfulness: Does the response address the user's request?

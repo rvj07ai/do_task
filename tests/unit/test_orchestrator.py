@@ -20,7 +20,7 @@ from app.orchestrator.runner import (
     cancel_comparison,
     run_comparison,
 )
-from app.providers.base import InferenceEvent, InferenceRequest, Message
+from app.providers.base import Done, InferenceEvent, InferenceRequest, Message
 from app.providers.fake import FakeProvider
 from app.registry.models import ModelConfig
 
@@ -65,6 +65,15 @@ class FailAfterDeltaProvider:
             retryable=True,
             message="Rate limited after token",
         )
+
+    async def list_models(self) -> list[str]:
+        return []
+
+
+class EmptyProvider:
+    async def stream(self, req: InferenceRequest) -> AsyncIterator[InferenceEvent]:
+        if False:
+            yield Done(finish_reason="stop")
 
     async def list_models(self) -> list[str]:
         return []
@@ -285,6 +294,17 @@ async def test_no_retry_after_first_delta() -> None:
 
     comp = [e for e in events if isinstance(e, ComparisonCompleted)]
     assert comp[0].status == "partial"
+
+
+@pytest.mark.asyncio
+async def test_empty_provider_response_is_explicit_failure() -> None:
+    invocation = _make_invocation("empty", EmptyProvider())  # type: ignore[arg-type]
+    queue = await run_comparison("run-empty", [invocation], {"empty": _inference_req()}, 30.0)
+    events = await _drain(queue)
+    failed = [e for e in events if isinstance(e, InvocationFailed)]
+    assert len(failed) == 1
+    assert "empty response" in failed[0].message.lower()
+    assert next(e for e in events if isinstance(e, ComparisonCompleted)).status == "failed"
 
 
 def test_event_serialization() -> None:
