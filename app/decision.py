@@ -11,6 +11,7 @@ def recommend(
     minimum_score: float | None = None,
     require_schema_pass: bool = False,
     monthly_volume: int = 100_000,
+    require_common_evidence: bool = False,
 ) -> dict[str, Any]:
     if priority not in {"cost", "speed", "quality"}:
         raise ValueError("priority must be cost, speed, or quality")
@@ -24,8 +25,21 @@ def recommend(
     evaluations = {
         item.get("invocation_id"): item
         for item in run.get("evaluations", [])
-        if not item.get("error")
+        if not item.get("error") or "json_parse" in item.get("scores", {})
     }
+    if require_common_evidence and any(
+        inv.get("status") != "completed"
+        or _quality_score(evaluations.get(inv.get("id"), {}).get("scores", {})) is None
+        or (priority == "cost" and inv.get("cost_usd") is None)
+        or (priority == "speed" and inv.get("total_ms") is None)
+        for inv in run.get("invocations", [])
+    ):
+        return {
+            "recommendation": None,
+            "reason": "Not enough comparable evidence. Retry the missing response or review.",
+            "excluded": [],
+            "projected_cost_usd": None,
+        }
     candidates: list[dict[str, Any]] = []
     excluded: list[dict[str, str]] = []
     for invocation in run.get("invocations", []):
@@ -72,9 +86,9 @@ def recommend(
         if any(metric is None for _, metric in scored):
             continue
         best = (
-            max(metric for _, metric in scored)
+            max(metric for _, metric in scored if metric is not None)
             if criterion == "quality"
-            else min(metric for _, metric in scored)
+            else min(metric for _, metric in scored if metric is not None)
         )
         winners = [item for item, metric in scored if metric == best]
         applied_tie_breaker = criterion
@@ -130,7 +144,8 @@ def _quality_score(scores: dict[str, Any]) -> float | None:
     values = [
         value
         for key, value in scores.items()
-        if key not in {
+        if key
+        not in {
             "json_parse",
             "schema_valid",
             "reference_fields_correct",
@@ -158,12 +173,9 @@ def _decision_basis(
     applied_tie_breaker: str | None = None,
 ) -> dict[str, Any]:
     formula = {
-        "quality": (
-            "quality = average comparable evaluation scores; "
-            "JSON reference accuracy is accuracy_percent / 10"
-        ),
-        "speed": "speed = total latency in milliseconds; lower is better",
-        "cost": "cost = estimated inference cost in USD; lower is better",
+        "quality": "Average of evaluation scores across all criteria; higher is better.",
+        "speed": "Total response latency; lower is better.",
+        "cost": "Estimated inference cost per request; lower is better.",
     }[priority]
     values = []
     for item in candidates:

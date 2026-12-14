@@ -45,6 +45,7 @@
         <details id="setup-section" class="collapsible-section" open>
           <summary class="section-header">
             <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
+            <span class="section-step">01</span>
             <span class="section-title">Setup</span>
             <span class="section-desc">Input source · Models · Prompt · Goal</span>
           </summary>
@@ -52,9 +53,9 @@
             <div class="section-kicker">INPUT SOURCE</div>
             <div class="source-switch" role="group" aria-label="Input source">
               <button id="starter-source-btn" class="source-button active" type="button">Starter example</button>
-              <button id="custom-source-btn" class="source-button" type="button">Custom input</button>
               <button id="dataset-source-btn" class="source-button" type="button">Platform dataset</button>
-              <button class="source-button source-button-byod" type="button" disabled title="Bring your own dataset — coming soon">BYOD <span class="byod-badge">coming soon</span></button>
+              <button id="custom-source-btn" class="source-button" type="button">Custom input</button>
+              <button class="source-button source-button-byod" type="button" disabled title="Bring your own dataset — coming soon">BYOD (Bring Your Own Dataset) <span class="byod-badge">coming soon</span></button>
             </div>
             <p id="input-guidance" class="field-help input-guidance">Choose a starter example or switch to Custom input to write your own workload or choose from Platform dataset.</p>
             <select id="batch-scope" class="hidden"><option value="single">single</option><option value="all">all</option></select>
@@ -77,6 +78,10 @@
               <div class="field">
                 <label for="prompt-input">Source / prompt</label>
                 <textarea readonly id="prompt-input" rows="6" placeholder="Describe the workload or paste the source you want to compare."></textarea>
+                <div id="reference-field" class="reference-field" hidden>
+                  <label for="reference-input">Reference answer <span id="reference-hint" class="hint">(optional)</span></label>
+                  <textarea id="reference-input" rows="3" placeholder='Expected output to compare against, e.g. {"name": "John", "age": 30}'></textarea>
+                </div>
               </div>
               <div class="goals-panel">
                 <label class="goal">What matters most?
@@ -84,15 +89,6 @@
                     <option value="quality">Best answer</option>
                     <option value="latency">Faster replies</option>
                     <option value="cost">Lower cost</option>
-                    <option value="compare">Compare only</option>
-                  </select>
-                </label>
-                <label class="goal">If tied, prefer
-                  <select id="tie-breaker">
-                    <option value="quality">Best answer</option>
-                    <option value="latency">Faster replies</option>
-                    <option value="cost">Lower cost</option>
-                    <option value="none">Keep as tie</option>
                   </select>
                 </label>
                 <label class="blind-label"><input type="checkbox" id="blind-mode"> Blind comparison</label>
@@ -113,14 +109,16 @@
           </div>
         </details>
 
-        <!-- Section 2: Responses (collapsible) -->
-        <details id="responses-section" class="collapsible-section result-section" data-section="responses">
-          <summary class="section-header">
-            <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
-            <span class="section-title">Responses</span>
-            <span class="section-desc" id="responses-desc">Run a comparison to see model responses.</span>
-          </summary>
-          <div class="section-body">
+        <!-- Single-run results tabs -->
+        <div id="single-run-results" class="single-run-results result-section">
+          <h3 class="results-title"><span class="section-step">02</span> Results</h3>
+          <div class="tabs" id="single-run-tabs">
+            <button type="button" class="tab-button active" data-single-tab="responses">Responses</button>
+            <button type="button" class="tab-button" data-single-tab="evaluation">Evaluation</button>
+            <button type="button" class="tab-button" data-single-tab="decision">Decision Assistant</button>
+          </div>
+          <div id="responses-section" class="single-tab-panel" data-section="responses">
+            <div id="responses-empty" class="empty-state">Run a comparison to see model responses.</div>
             <div id="panels-grid" class="panels-grid"></div>
             <div id="vote-bar" class="vote-bar hidden">
               <div class="vote-question">Which response better solves your task?</div>
@@ -133,37 +131,18 @@
               <div class="field-help">Human preference is not verified correctness.</div>
             </div>
           </div>
-        </details>
-
-        <!-- Section 3: Evaluation (collapsible) -->
-        <details id="evaluation-section" class="collapsible-section result-section" data-section="evaluation">
-          <summary class="section-header">
-            <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
-            <span class="section-title">Evaluation</span>
-            <span class="section-desc">Quality, latency &amp; cost · Judge: <span id="judge-model-label">loading</span></span>
-          </summary>
-          <div class="section-body">
+          <div id="evaluation-section" class="single-tab-panel" data-section="evaluation" hidden>
             <div id="judge-panel" class="judge-panel hidden">
               <div id="judge-results"></div>
             </div>
-            <div id="evaluation-empty" class="empty-state">Run a comparison to see evaluation evidence.</div>
+            <div id="evaluation-empty" class="empty-state">Run a comparison to see evaluation evidence.<br><span class="hint">Judge: <span id="judge-model-label">loading</span></span></div>
           </div>
-        </details>
-
-        <!-- Section 4: Decision (collapsible) -->
-        <details id="decision-section" class="collapsible-section result-section" data-section="decision">
-          <summary class="section-header">
-            <span class="section-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
-            <span class="section-title">Decision</span>
-            <span class="section-desc">Model recommendation for this run</span>
-          </summary>
-          <div class="section-body">
-            <p class="field-help section-note">Based on this completed comparison only. No global ranking.</p>
+          <div id="decision-section" class="single-tab-panel" data-section="decision" hidden>
             <div id="decision-content" class="empty-state">Compare models to see a recommendation.</div>
           </div>
-        </details>
+        </div>
 
-        <section id="batch-results" aria-label="Dataset evaluation" hidden></section>
+        <div id="batch-results" class="single-run-results" aria-label="Dataset evaluation" hidden></div>
         <div id="status" role="status" aria-live="polite"></div>
       </div>
 

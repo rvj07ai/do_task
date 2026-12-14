@@ -776,7 +776,7 @@ class TestTrack6UsecaseConfig:
     async def test_all_three_usecases_exposed(self, client: AsyncClient) -> None:
         resp = await client.get("/api/config")
         ids = {uc["id"] for uc in resp.json()["usecases"]}
-        assert ids == {"general", "summarise", "extract-json"}
+        assert ids == {"general", "summarise", "extract-json", "code-generation", "nl2sql", "retrieval"}
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("_setup_app")

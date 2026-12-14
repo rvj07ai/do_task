@@ -1,4 +1,6 @@
+import { concurrent, reviewConcurrency } from "./concurrency.js";
 import { BatchCoordinator, aggregate, advisoryScores, decide } from "./batch.js";
+import { policy } from "./decision-policy.js";
 import { renderMarkdown } from "./vendor/sanitize.js";
 
 const escape = value => String(value ?? "—").replace(/[&<>"']/g, c =>
@@ -6,14 +8,14 @@ const escape = value => String(value ?? "—").replace(/[&<>"']/g, c =>
 const fmt = (v, d = 2) => v == null ? "—" : Number(v).toFixed(d);
 
 export const goals = {quality:"Best answer", latency:"Faster replies", cost:"Lower cost", compare:"Compare only"};
-export const minReview = 7;
+const tabLabels = {responses:"Responses", evaluation:"Evaluation", decision:"Decision Assistant"};
+export const minReview = policy.advisory;
 export const qualityRule = json => json
-  ? "Ranks models using aggregate field accuracy; schema compliance is shown as supporting evidence."
+  ? "Requires at least " + policy.schema + "% schema compliance and " + policy.fields + "% field accuracy."
   : "Requires an average AI review score of at least " + minReview + "/10. Scores are advisory.";
 
 export function mountBatch({ getDraft, isSingleRunning }) {
   const goal = document.getElementById("goal");
-  const tieBreaker = document.getElementById("tie-breaker");
   const reset = document.getElementById("reset-btn");
   let stopped = false;
   const scope = document.getElementById("batch-scope");
@@ -21,7 +23,7 @@ export function mountBatch({ getDraft, isSingleRunning }) {
   const preview = document.getElementById("batch-preview");
   const start = document.getElementById("batch-start");
   const cancel = document.getElementById("batch-cancel");
-  const singleSections = ["responses-section","evaluation-section","decision-section"].map(id => document.getElementById(id));
+  const singleRunResults = document.getElementById("single-run-results");
   let batch = null, view = "responses", exampleIndex = 0, judging = false, judgeStatus = "";
   const coordinator = new BatchCoordinator({ update: state => { batch = state; render(); } });
 
@@ -46,8 +48,35 @@ export function mountBatch({ getDraft, isSingleRunning }) {
         "Includes up to " + count + " additional AI review calls at extra cost" + (blind.checked ? " after your vote" : "") + ".") +
       (enabled ? " Retries may add calls." : "");
     reset.disabled = goal.disabled = coordinator.active || judging || isSingleRunning();
-    singleSections.forEach(s => { if (s) s.hidden = enabled; });
+    if (singleRunResults) singleRunResults.hidden = enabled;
     output.hidden = !enabled;
+    if (enabled && !batch) renderEmpty();
+  }
+
+  function phaseStrip(phases) {
+    return '<div class="phase-strip">' + phases.map(p => {
+      const cls = p.status === "done" ? "phase-done" : p.status === "running" ? "phase-running" : p.status === "failed" ? "phase-failed" : "phase-pending";
+      const icon = p.status === "done" ? "✓" : p.status === "running" ? "⟳" : p.status === "failed" ? "✗" : "○";
+      let detail = p.detail || "";
+      if (p.status === "failed") detail += (detail ? " · " : "") + "Retry.";
+      return '<div class="phase-item ' + cls + '"><span class="phase-icon">' + icon + '</span><span class="phase-name">' + escape(p.name) + '</span>' +
+        (detail ? '<span class="phase-detail">' + escape(detail) : '') + '</span></div>';
+    }).join("") + '</div>';
+  }
+
+  function renderEmpty() {
+    output.innerHTML =
+      '<h3 class="results-title" style="padding:0 18px"><span class="section-step">02</span> Results</h3>' +
+      phaseStrip([
+        {name: "Response generation", status: "pending"},
+        {name: "Evaluation", status: "pending"},
+        {name: "Decision Assistant", status: "pending"},
+      ]) +
+      '<div class="tabs" style="padding:0 16px">' + ["responses","evaluation","decision"].map(tab =>
+        '<button type="button" data-batch-tab="' + tab + '" class="tab-button ' + (view === tab ? "active" : "") + '">' +
+        tabLabels[tab] + "</button>").join("") + '</div>' +
+      '<div id="batch-body" class="single-tab-panel empty-state">Run dataset evaluation to see results.</div>';
+    output.querySelectorAll("[data-batch-tab]").forEach(btn => btn.onclick = () => { view = btn.dataset.batchTab; renderEmpty(); });
   }
 
   function render() {
@@ -60,16 +89,46 @@ export function mountBatch({ getDraft, isSingleRunning }) {
     const models = batch.model_ids;
     const done = batch.children.filter(c => !["pending","running"].includes(c.status)).length;
 
-    output.innerHTML = '<p role="status">' + (batch.status === "completed" ? "Dataset evaluation completed" : escape(batch.status)) + " · " + done + "/" + batch.children.length +
-      " examples completed · " + batch.children.reduce((s,c) => s + (c.terminal || 0), 0) + "/" + batch.planned + ' model responses completed</p>' +
-      '<p class="batch-dataset-note">Results from this dataset evaluation.</p>' +
-      '<div class="tabs">' + ["responses","evaluation","decision"].map(tab =>
+    const total = batch.children.length;
+    const terminal = batch.children.reduce((s,c) => s + (c.terminal || 0), 0);
+    const isRunning = ["running","pending"].includes(batch.status);
+    const isComplete = batch.status === "completed";
+    const allDone = done === total && terminal === batch.planned;
+    const hasFailed = batch.children.some(c => c.status === "failed" || c.status === "cancelled");
+
+    // Phase 1: Response generation
+    const respPhase = {name: "Response generation"};
+    if (isRunning) { respPhase.status = "running"; respPhase.detail = done + "/" + total + " examples · " + terminal + "/" + batch.planned + " responses"; }
+    else if (hasFailed && !allDone) { respPhase.status = "failed"; respPhase.detail = done + "/" + total + " examples completed"; }
+    else { respPhase.status = "done"; respPhase.detail = done + "/" + total + " examples · " + terminal + "/" + batch.planned + " responses"; }
+
+    // Phase 2: Evaluation
+    const evalPhase = {name: "Evaluation"};
+    const review = batch.priority !== "compare";
+    if (!review) { evalPhase.status = json ? "done" : "pending"; evalPhase.detail = json ? "Deterministic JSON checks" : "Skipped (compare only)"; }
+    else if (judging) { evalPhase.status = "running"; evalPhase.detail = judgeStatus || "Reviewing responses…"; }
+    else if (isRunning) { evalPhase.status = "pending"; evalPhase.detail = "Waiting for responses"; }
+    else {
+      const pending = batch.children.filter(c => c.run?.invocations?.some(i => i.status === "completed") && !c.run?.evaluations?.length);
+      if (pending.length && !json) { evalPhase.status = "failed"; evalPhase.detail = pending.length + " examples not reviewed"; }
+      else { evalPhase.status = "done"; evalPhase.detail = judgeStatus || (json ? "Deterministic JSON checks" : "All responses reviewed"); }
+    }
+
+    // Phase 3: Decision
+    const decPhase = {name: "Decision Assistant"};
+    if (coordinator.active || judging || isRunning) { decPhase.status = "pending"; decPhase.detail = "Waiting for evaluation"; }
+    else if (evalPhase.status === "failed") { decPhase.status = "failed"; decPhase.detail = "Evaluation incomplete"; }
+    else if (batch.priority === "compare") { decPhase.status = "pending"; decPhase.detail = "Choose a goal to get a recommendation"; }
+    else { decPhase.status = "done"; decPhase.detail = "Recommendation computed"; }
+
+    output.innerHTML =
+      '<h3 class="results-title" style="padding:0 18px"><span class="section-step">02</span> Results</h3>' +
+      phaseStrip([respPhase, evalPhase, decPhase]) +
+      '<div class="tabs" style="padding:0 16px">' + ["responses","evaluation","decision"].map(tab =>
         '<button type="button" data-batch-tab="' + tab + '" class="tab-button ' + (view === tab ? "active" : "") + '">' +
-        tab[0].toUpperCase() + tab.slice(1) + "</button>").join("") + '</div><div id="batch-body"></div>';
+        tabLabels[tab] + "</button>").join("") + '</div><div id="batch-body" class="single-tab-panel"></div>';
     output.querySelectorAll("[data-batch-tab]").forEach(btn => btn.onclick = () => { view = btn.dataset.batchTab; render(); });
     const body = output.querySelector("#batch-body");
-
-    if (judgeStatus) output.querySelector('[role="status"]').textContent += " · " + judgeStatus;
     if (view === "responses") {
       renderResponsesTable(body, models);
     } else if (view === "evaluation") {
@@ -91,10 +150,10 @@ export function mountBatch({ getDraft, isSingleRunning }) {
         if (!inv) {
           html += "<td>—</td>";
         } else if (inv.status === "completed") {
-          const text = (inv.output_text || "").slice(0, 300);
+          const text = inv.output_text || "";
           const latency = inv.total_ms == null ? "n/a" : (Number(inv.total_ms) / 1000).toFixed(2) + "s";
           const cost = inv.cost_usd == null ? "cost n/a" : "$" + fmt(inv.cost_usd, 6);
-          html += '<td class="response-cell"><div class="response-preview">' + renderMarkdown(text + (inv.output_text?.length > 300 ? "…" : "")) + '</div><div class="response-meta">' + latency + " · " + cost + "</div></td>";
+          html += '<td class="response-cell"><div class="response-preview response-scroll">' + renderMarkdown(text) + '</div><div class="response-meta">' + latency + " · " + cost + "</div></td>";
         } else {
           html += '<td class="batch-status-' + inv.status + '">' + escape(inv.status) + (inv.error_category ? " (" + escape(inv.error_category) + ")" : "") + "</td>";
         }
@@ -102,27 +161,29 @@ export function mountBatch({ getDraft, isSingleRunning }) {
       html += "</tr>";
     }
     html += "</tbody></table></div>";
-    html += '<p class="batch-note">Response previews truncated to 300 characters. Open individual runs from History for full output.</p>';
     body.innerHTML = html;
   }
 
   function renderEvaluationTable(body, rows, models, isJson, advisory) {
-    let html = '<h3>Evaluation Summary (per model, averaged across all examples)</h3>';
-    html += '<div class="table-wrap"><table class="metrics-table"><thead><tr><th>Model</th><th>Examples evaluated</th>';
+    const judgeName = document.getElementById("judge-model-label")?.textContent || "AI judge";
+    let html = '<h3>Evaluation Summary</h3>';
+    if (!isJson) html += '<p class="decision-evidence-note">Evaluated by ' + escape(judgeName) + '. Scores are advisory.</p>';
+    html += '<div class="table-wrap"><table class="metrics-table"><thead><tr><th>Model</th><th>Response coverage</th><th>Common quality examples</th>';
     if (isJson) {
-      html += "<th>Valid JSON</th><th>Schema valid</th><th>Schema %</th><th>Ref coverage</th><th>Fields matched</th><th>Fields expected</th><th>Field accuracy %</th>";
+      html += "<th>Valid JSON / planned</th><th>Schema compliance</th><th>Field accuracy (common samples)</th>";
     }
-    html += "<th>Average latency</th><th>Total cost</th>" + (isJson ? "" : "<th>Advisory evaluated</th><th>Advisory mean</th>") + "</tr></thead><tbody>";
+    html += "<th>Average latency (common samples)</th><th>Total cost (common samples)</th><th>Latency / cost coverage</th>" + (isJson ? "" : "<th>Advisory evaluated</th><th>Advisory mean</th>") + "</tr></thead><tbody>";
 
     for (const row of rows) {
-      html += "<tr><td>" + escape(row.model_id) + "</td><td>" + row.successful + "/" + row.planned + "</td>";
+      html += "<tr><td>" + escape(row.model_id) + "</td><td>" + row.successful + "/" + row.planned + "</td><td>" + row.common_quality + "/" + row.planned + "</td>";
       if (isJson) {
-        html += "<td>" + row.valid + "</td><td>" + row.schema + "</td><td>" + fmt(row.schema_percent, 1) + "%</td>";
-        html += "<td>" + row.reference_coverage + "</td><td>" + row.matched + "</td><td>" + row.expected + "</td><td>" + fmt(row.field_percent, 1) + "%</td>";
+        html += "<td>" + row.valid + "/" + row.planned + "</td><td>" + fmt(row.schema_percent, 1) + "%</td>";
+        html += "<td>" + fmt(row.comparable_field_percent, 1) + "%</td>";
       }
-      html += "<td>" + (row.mean_latency == null ? "—" : fmt(row.mean_latency / 1000, 2) + "s") + "</td>";
-      html += "<td>" + (row.known_cost == null ? "—" : "$" + fmt(row.known_cost, 6)) + "</td>";
-      if (!isJson) html += "<td>" + row.advisory_evaluated + "/" + row.planned + "</td><td>" + fmt(row.advisory_mean, 2) + "/10</td>";
+      html += "<td>" + (row.comparable_latency == null ? "—" : fmt(row.comparable_latency / 1000, 2) + "s") + "</td>";
+      html += "<td>" + (row.comparable_cost == null ? "—" : "$" + fmt(row.comparable_cost, 6)) + "</td>";
+      html += "<td>" + row.common_latency + "/" + row.planned + " · " + row.common_cost + "/" + row.planned + "</td>";
+      if (!isJson) html += "<td>" + row.advisory_evaluated + "/" + row.planned + "</td><td>" + fmt(row.comparable_advisory_mean, 2) + "/10</td>";
       html += "</tr>";
     }
     html += "</tbody></table></div>";
@@ -155,7 +216,7 @@ export function mountBatch({ getDraft, isSingleRunning }) {
         }
         if (advisory.has(inv.id)) {
           cell += (cell ? "<br>" : "") + "Advisory: " + fmt(advisory.get(inv.id), 1) + "/10";
-        } else if (!isJson && ev?.error) {
+        } else if (!isJson && (ev?.error || child.review_error)) {
           cell += (cell ? "<br>" : "") + '<button type="button" class="btn-secondary btn-sm" data-review-child="' + i + '">Retry review</button>';
         }
         html += "<td>" + (cell || "—") + "</td>";
@@ -196,16 +257,21 @@ export function mountBatch({ getDraft, isSingleRunning }) {
     scope.disabled = true;
     refresh();
     try {
-      for (const [index,child] of pending.entries()) {
-        if (stopped) break;
-        judgeStatus = "Reviewing example " + (index+1) + " of " + pending.length;
-        render();
+      let completed = 0;
+      await concurrent(pending, reviewConcurrency, async child => {
         try {
           const response = await fetch("/api/runs/" + child.run_id + "/evaluate", {method:"POST"});
-          if (!response.ok) break;
+          if (!response.ok) throw Error("Review request failed");
           Object.assign(child.run, await response.json());
-        } catch { break; }
-      }
+          delete child.review_error;
+        } catch {
+          child.review_error = "Review unavailable. Retry this example.";
+        } finally {
+          completed++;
+          judgeStatus = "Reviewed " + completed + " of " + pending.length + " examples";
+          render();
+        }
+      }, () => stopped);
       judgeStatus = stopped ? "Review stopped." : pendingReviews().length ? "Review incomplete. Retry in Evaluation." : "";
       if (!stopped) view = "decision";
     } finally { judging = false; scope.disabled = false; refresh(); render(); }
@@ -222,6 +288,7 @@ export function mountBatch({ getDraft, isSingleRunning }) {
       const response = await fetch("/api/runs/" + child.run_id + "/evaluate", {method:"POST"});
       if (!response.ok) throw Error("Review failed");
       Object.assign(child.run, await response.json());
+      delete child.review_error;
       judgeStatus = "";
     } catch {
       judgeStatus = "Review failed. Retry this example.";
@@ -243,33 +310,92 @@ export function mountBatch({ getDraft, isSingleRunning }) {
       return;
     }
     const priority = batch.priority;
-    body.innerHTML = '<p><strong>' + goals[priority] + '</strong> · ' + qualityRule(json) + '</p><div id="batch-decision"></div>';
-    const result = decide(batch, priority, 0, 0, json ? null : minReview,
-      tieBreaker.value === "none" ? null : tieBreaker.value);
+    body.innerHTML = '<p><strong>' + goals[priority] + '</strong></p><div id="batch-decision"></div>';
+    const result = decide(batch, priority, policy.schema, policy.fields, json ? null : minReview, null, rows);
     const finalWinners = result.winners;
+    const winnerIds = new Set(finalWinners.map(w => w.model_id));
     {
-      body.querySelector("#batch-decision").innerHTML = "<h3>" + escape(finalWinners.map(w => w.model_id).join(" / ") || "No recommendation") +
-        "</h3><p>" + escape(result.reason) + "</p><ul>" + result.excluded.map(e => "<li>" + escape(e.model_id + ": " + e.reason) + "</li>").join("") +
-        "</ul>" + finalWinners.map(w => "<p>" + escape(w.model_id) + ": " + w.successful + "/" + w.planned + " successful; " +
-        (json ? w.evaluated + "/" + w.planned + " evaluated" : "advisory " + fmt(w.advisory_mean) + "/10") + "; average latency " + (w.mean_latency == null ? "unknown" : fmt(w.mean_latency / 1000, 2) + "s") + "; total evaluation cost " + (w.known_cost == null ? "unknown" : "$" + fmt(w.known_cost, 6)) + "</p>").join("") +
-        "<p>Preliminary evidence from this dataset evaluation only. Same token mix assumed; judge, unreported retries and infrastructure excluded.</p>";
-      const metricName = priority === "quality" ? (json ? "field accuracy" : "advisory mean") : priority === "latency" ? "average latency" : "total cost";
-      const formula = priority === "quality" ? (json ? "field accuracy = correct reference fields / expected fields × 100" : "quality = average comparable advisory criterion scores") : priority === "latency" ? "latency = average total latency across evaluated examples; lower is better" : "cost = sum of known request costs across the evaluated dataset; lower is better";
-      const rows = aggregate(batch).map(row => "<tr><td>" + escape(row.model_id) + "</td><td>" + (row.field_percent == null ? "—" : fmt(row.field_percent) + "%") + "</td><td>" + (row.advisory_mean == null ? "—" : fmt(row.advisory_mean) + "/10") + "</td><td>" + (row.mean_latency == null ? "—" : fmt(row.mean_latency / 1000, 2) + "s") + "</td><td>" + (row.known_cost == null ? "—" : "$" + fmt(row.known_cost, 6)) + "</td></tr>").join("");
-      body.querySelector("#batch-decision").insertAdjacentHTML("beforeend", "<details class='decision-evidence'><summary>How this verdict was calculated</summary><p><strong>Formula:</strong> " + escape(formula) + "</p><p><strong>Order:</strong> " + escape(priority) + (result.tieBreakerUsed ? " → " + escape(result.tieBreakerUsed) + " (tie-breaker used)" : "") + "</p><p><strong>Primary value:</strong> " + escape(metricName) + ". Aggregate quality metrics are used for ranking; only incomplete or failed coverage is excluded.</p><table><thead><tr><th>Model</th><th>Field accuracy</th><th>Advisory</th><th>Avg latency</th><th>Total cost</th></tr></thead><tbody>" + rows + "</tbody></table></details>");
+      const winnerName = finalWinners.map(w => w.model_id).join(" / ") || "No recommendation";
+      const primaryLabel = {quality: "quality score", latency: "average latency", cost: "total cost"}[priority] || priority;
+      const evidence = rows[0] ? rows[0].common_quality + "/" + rows[0].planned + " shared examples" : "no examples";
+
+      // --- Winner banner ---
+      let html = '<div class="decision-banner">' +
+        '<div class="decision-badge">' + (finalWinners.length ? "Recommended" : "No winner") + '</div>' +
+        '<h3>' + escape(winnerName) + '</h3>';
+      if (finalWinners.length === 1) {
+        const w = finalWinners[0];
+        html += '<div class="decision-stats">';
+        if (json) {
+          html += '<span class="decision-stat"><strong>' + fmt(w.comparable_field_percent, 1) + '%</strong> field accuracy</span>';
+        } else {
+          html += '<span class="decision-stat"><strong>' + fmt(w.comparable_advisory_mean, 1) + '/10</strong> quality</span>';
+        }
+        html += '<span class="decision-stat"><strong>' + (w.comparable_latency != null ? fmt(w.comparable_latency / 1000, 2) + 's' : '—') + '</strong> avg latency</span>';
+        html += '<span class="decision-stat"><strong>' + (w.comparable_cost != null ? '$' + fmt(w.comparable_cost, 6) : '—') + '</strong> total cost</span>';
+        html += '<span class="decision-stat"><strong>' + w.successful + '/' + w.planned + '</strong> responses</span>';
+        html += '<span class="decision-stat"><strong>' + evidence + '</strong> evaluated</span>';
+        html += '</div>';
+      }
+      if (finalWinners.length === 1) html += '<button class="banner-copy" data-copy-banner title="Copy model configuration">📋</button>';
+      html += '</div>';
+
+      // --- Comparison table ---
+      html += '<h4 class="decision-section-title">Model comparison</h4>';
+      html += '<p class="decision-evidence-note">Scores computed across ' + evidence + ' where all models have evaluation results.</p>';
+      html += '<div class="table-wrap"><table class="metrics-table"><thead><tr><th>Model</th><th>Responses</th>';
+      if (json) html += "<th>Schema %</th><th>Field accuracy</th>";
+      else html += "<th>Quality</th>";
+      html += "<th>Avg latency</th><th>Total cost</th><th></th></tr></thead><tbody>";
+      for (const row of rows) {
+        const isWinner = winnerIds.has(row.model_id);
+        const isExcluded = result.excluded.some(e => e.model_id === row.model_id);
+        const cls = isWinner ? ' class="decision-winner"' : isExcluded ? ' class="decision-excluded"' : '';
+        html += "<tr" + cls + "><td>" + escape(row.model_id) + "</td>";
+        html += "<td>" + row.successful + "/" + row.planned + "</td>";
+        if (json) {
+          html += "<td>" + fmt(row.schema_percent, 1) + "%</td>";
+          html += "<td>" + fmt(row.comparable_field_percent, 1) + "%</td>";
+        } else {
+          html += "<td>" + (row.comparable_advisory_mean != null ? fmt(row.comparable_advisory_mean, 1) + "/10" : "—") + "</td>";
+        }
+        html += "<td>" + (row.comparable_latency != null ? fmt(row.comparable_latency / 1000, 2) + "s" : "—") + "</td>";
+        html += "<td>" + (row.comparable_cost != null ? "$" + fmt(row.comparable_cost, 6) : "—") + "</td>";
+        html += "<td>" + (isWinner ? '<span class="eval-pass">✓ Selected</span>' : isExcluded ? '<span class="eval-fail">✗ Excluded</span>' : "") + "</td></tr>";
+      }
+      html += "</tbody></table></div>";
+      html += '<p class="decision-evidence-note">' + escape(qualityRule(json)) + '</p>';
+
+      // --- Reasoning ---
+      html += '<h4 class="decision-section-title">Reasoning</h4>';
+      html += '<div class="decision-reasoning">';
+      html += "<p>Ranked by <em>" + escape(primaryLabel) + "</em> across " + evidence + ".";
+      if (result.tieBreakerUsed) html += " Tie-breaker: <em>" + escape(result.tieBreakerUsed) + "</em>.";
+      html += "</p>";
+      if (result.excluded.length) {
+        html += "<p><strong>Excluded models:</strong></p><ul>";
+        for (const e of result.excluded) html += "<li>" + escape(e.model_id) + " — " + escape(e.reason) + "</li>";
+        html += "</ul>";
+      }
+      html += '<p class="decision-caveat">Based on this dataset evaluation only. Excludes judge calls, retries, and infrastructure costs.</p>';
+      html += '</div>';
+
+      body.querySelector("#batch-decision").innerHTML = html;
       if (finalWinners.length === 1) {
         const model = finalWinners[0].model_id;
         const invocation = batch.children[0].run?.invocations?.find(i => i.model_id === model);
         if (invocation?.upstream_model && invocation?.effective_params) {
-          const btn = document.createElement("button");
-          btn.textContent = "Copy model configuration";
-          btn.onclick = async () => {
-            try {
-              await navigator.clipboard.writeText(JSON.stringify({ model: invocation.upstream_model, ...invocation.effective_params }, null, 2));
-              btn.textContent = "Copied";
-            } catch { btn.textContent = "Clipboard unavailable"; }
-          };
-          body.querySelector("#batch-decision").append(btn);
+          const copyBtn = body.querySelector("[data-copy-banner]");
+          if (copyBtn) {
+            copyBtn.onclick = async () => {
+              try {
+                await navigator.clipboard.writeText(JSON.stringify({ model: invocation.upstream_model, ...invocation.effective_params }, null, 2));
+              } catch {}
+            };
+          }
+        } else {
+          const copyBtn = body.querySelector("[data-copy-banner]");
+          if (copyBtn) copyBtn.remove();
         }
       }
     }
@@ -298,7 +424,7 @@ export function mountBatch({ getDraft, isSingleRunning }) {
     finally { scope.disabled = false; refresh(); }
   };
   cancel.onclick = () => {
-    if (judging) { stopped = true; judgeStatus = "Stopping after this review…"; render(); return; }
+    if (judging) { stopped = true; judgeStatus = "Stopping after active reviews finish…"; render(); return; }
     coordinator.cancel().catch(error => { preview.textContent = error.message; });
   };
   document.addEventListener("click", event => {

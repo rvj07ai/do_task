@@ -53,7 +53,8 @@ async def test_get_config(client: AsyncClient) -> None:
     assert data["judge_model"]["id"] == "glm-5.3-flash"
     for m in data["models"]:
         assert m["provider"] != "fake"
-    assert len(data["models"]) == 4
+    assert len(data["models"]) == 3
+    assert all(model["id"] != "glm-5.3-flash" for model in data["models"])
     assert all(model["id"] != "mistral-3-14b" for model in data["models"])
     extract = next(item for item in data["usecases"] if item["id"] == "extract-json")
     invoice = next(item for item in extract["examples"] if item["id"] == "extract-invoice-102")
@@ -64,11 +65,13 @@ async def test_get_config(client: AsyncClient) -> None:
         "general",
         "summarise",
         "extract-json",
+        "code-generation",
+        "nl2sql",
+        "retrieval",
     }
-    assert all(
-        len(item["examples"]) == (10 if item["dataset_id"] else 0)
-        for item in data["usecases"]
-    )
+    for item in data["usecases"]:
+        expected = 10 if item.get("dataset_id") else 0
+        assert len(item["examples"]) == expected, f"{item['id']} examples: {len(item['examples'])} != {expected}"
 
 
 @pytest.mark.asyncio

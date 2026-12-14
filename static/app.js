@@ -1,17 +1,7 @@
 import { streamSSE } from "./stream.js";
 import { mountBatch, goals, minReview, qualityRule } from "./batch-ui.js";
+import { policy, tieOrder } from "./decision-policy.js";
 const goal = document.getElementById("goal");
-const tieBreaker = document.getElementById("tie-breaker");
-function syncTieBreaker() {
-  const current = goal.value === "latency" ? "latency" : goal.value;
-  const selected = tieBreaker.value;
-  for (const option of tieBreaker.options) option.disabled = option.value === current;
-  if (selected === current || !selected) {
-    tieBreaker.value = ["quality", "latency", "cost"].find(value => value !== current) || "none";
-  }
-}
-goal.addEventListener("change", syncTieBreaker);
-syncTieBreaker();
 let runGoal = "compare", runJson = false, pendingVoteReview = false;
 let cancelled = false;
 import { renderMarkdown } from "./vendor/sanitize.js";
@@ -60,6 +50,10 @@ const defaultMaxTokens = document.getElementById("default-max-tokens");
 const responsesSection = document.getElementById("responses-section");
 const evaluationSection = document.getElementById("evaluation-section");
 const decisionSection = document.getElementById("decision-section");
+const referenceField = document.getElementById("reference-field");
+const referenceInput = document.getElementById("reference-input");
+const referenceHint = document.getElementById("reference-hint");
+const responsesEmpty = document.getElementById("responses-empty");
 
 let models = [];
 let usecases = [];
@@ -158,15 +152,22 @@ function renderUsecases() {
   usecaseNav.innerHTML = "";
   const navUsecases = usecases;
   for (const uc of navUsecases) {
-    const opt = document.createElement("option");
-    opt.value = uc.id;
-    opt.textContent = uc.label;
-    usecaseSelect.appendChild(opt);
+    if (!uc.coming_soon) {
+      const opt = document.createElement("option");
+      opt.value = uc.id;
+      opt.textContent = uc.label;
+      usecaseSelect.appendChild(opt);
+    }
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "usecase-link";
+    button.className = "usecase-link" + (uc.coming_soon ? " usecase-coming-soon" : "");
     button.dataset.usecase = uc.id;
-    button.textContent = uc.label;
+    if (uc.coming_soon) {
+      button.disabled = true;
+      button.innerHTML = escapeHtml(uc.label) + ' <span class="coming-soon-badge">coming soon</span>';
+    } else {
+      button.textContent = uc.label;
+    }
     usecaseNav.appendChild(button);
   }
   usecaseSelect.querySelectorAll('option[value=""]').forEach((option) => option.remove());
@@ -188,6 +189,7 @@ function updateWorkspace(uc) {
 
 function resetActiveWorkspace() {
   batchControls.reset();
+  responsesEmpty.hidden = false;
   panelsGrid.innerHTML = "";
   panelMap = {};
   currentRunId = null;
@@ -200,8 +202,7 @@ function resetActiveWorkspace() {
   selectedExampleId = null;
   selectedExample = null;
   goal.value = "quality";
-  tieBreaker.value = "cost";
-  syncTieBreaker();
+
   blindCheckbox.checked = false;
   sendBtn.disabled = false;
   cancelBtn.classList.add("hidden");
@@ -214,11 +215,10 @@ function resetActiveWorkspace() {
   voteBar.classList.add("hidden");
   voteButtons.innerHTML = "";
   voteReason.value = "";
+  referenceInput.value = "";
   statusEl.textContent = "";
   setBlindLock(false);
-  responsesSection.open = false;
-  evaluationSection.open = false;
-  decisionSection.open = false;
+  selectTab("responses");
   renderModels();
 }
 
@@ -273,6 +273,8 @@ usecaseSelect.addEventListener("change", () => {
     starterSourceBtn.classList.add("hidden");
     switchInputSource("custom");
     promptInput.placeholder = "Describe the workload or paste the source you want to compare.";
+    referenceField.hidden = true;
+    referenceInput.value = "";
     return;
   }
   const uc = usecases.find((u) => u.id === id);
@@ -292,12 +294,21 @@ usecaseSelect.addEventListener("change", () => {
     switchInputSource("custom");
     if (uc.sample_prompt) promptInput.value = uc.sample_prompt;
   }
-  promptInput.placeholder = "Describe the workload or paste the source you want to compare.";
+  const promptPlaceholders = {
+    "general": "Ask a free-form question or describe your workload.",
+    "summarise": "Paste the article, report, or document you want summarised.",
+    "extract-json": "Paste the text to extract structured data from, e.g. an invoice or form.",
+    "code-generation": "Describe the function or program you want the model to write.",
+    "nl2sql": "Describe the tables and ask your question in natural language.\ne.g. Given tables: users(id, name), orders(id, user_id, total)\nFind total revenue per user.",
+    "retrieval": "Paste your retrieved context followed by the question.\ne.g. Context: [documents]\nQuestion: What are the key findings?",
+  };
+  promptInput.placeholder = promptPlaceholders[uc.id] || "Describe the workload or paste the source you want to compare.";
   systemInput.value = uc.system_prompt || "";
   paramTemperature.value = uc.default_params?.temperature ?? "";
   paramTopP.value = uc.default_params?.top_p ?? "";
   paramMaxTokens.value = uc.default_params?.max_tokens ?? "";
   updateParamDefaults(uc);
+  updateReferenceField();
 });
 
 usecaseNav.addEventListener("click", (event) => {
@@ -307,6 +318,29 @@ usecaseNav.addEventListener("click", (event) => {
   usecaseSelect.value = button.dataset.usecase;
   usecaseSelect.dispatchEvent(new Event("change"));
 });
+
+const referencePlaceholders = {
+  "extract-json": '{"invoice_id": "INV-001", "vendor": "Acme Corp", "amount": 500, "currency": "USD"}',
+  "summarise": "A concise 2-3 sentence summary covering the key points.",
+  "code-generation": "def fibonacci(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a",
+  "nl2sql": "SELECT u.name, SUM(o.total) as revenue\nFROM users u JOIN orders o ON u.id = o.user_id\nGROUP BY u.name ORDER BY revenue DESC LIMIT 5;",
+  "retrieval": "The report found three main factors: cost reduction (18%), improved latency (25ms → 12ms), and higher availability (99.95%).",
+};
+
+function updateReferenceField() {
+  const ucId = usecaseSelect.value;
+  const isCustom = inputSource === "custom";
+  const isJson = ucId === "extract-json";
+  const show = isCustom && !!ucId;
+  referenceField.hidden = !show;
+  if (show) {
+    const required = isJson;
+    referenceHint.textContent = required ? "(required)" : "(optional)";
+    referenceField.classList.toggle("reference-required", required);
+    referenceInput.placeholder = referencePlaceholders[ucId] || "Expected output for quality comparison (e.g. the ideal answer).";
+    referenceInput.required = required;
+  }
+}
 
 function switchInputSource(source) {
   inputSource = source;
@@ -334,6 +368,17 @@ function switchInputSource(source) {
     promptInput.readOnly = false;
     promptInput.classList.remove("readonly");
     promptInput.value = "";
+    responsesEmpty.hidden = false;
+    panelsGrid.innerHTML = "";
+    panelMap = {};
+    currentRunId = null;
+    voteBar.classList.add("hidden");
+    judgePanel.classList.add("hidden");
+    judgeResults.innerHTML = "";
+    evaluationEmpty.classList.remove("hidden");
+    decisionContent.textContent = "Compare models to see a recommendation.";
+    statusEl.textContent = "";
+    selectTab("responses");
     batchScope.value = "single";
     batchScope.dispatchEvent(new Event("change"));
   } else if (source === "dataset") {
@@ -349,6 +394,8 @@ function switchInputSource(source) {
     batchScope.value = "all";
     batchScope.dispatchEvent(new Event("change"));
   }
+  if (source !== "custom") referenceInput.value = "";
+  updateReferenceField();
 }
 
 starterSourceBtn.addEventListener("click", () => switchInputSource("starter"));
@@ -361,11 +408,20 @@ function selectTab(tab) {
     tab = "responses";
   }
   activeTab = tab;
-  const sectionMap = { responses: responsesSection, evaluation: evaluationSection, decision: decisionSection };
-  const target = sectionMap[tab];
-  if (target) target.open = true;
+  const panels = { responses: responsesSection, evaluation: evaluationSection, decision: decisionSection };
+  for (const [key, panel] of Object.entries(panels)) {
+    panel.hidden = key !== tab;
+  }
+  document.querySelectorAll("#single-run-tabs .tab-button").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.singleTab === tab);
+  });
   if (tab === "evaluation" && currentRunId && !sendBtn.disabled && !judgeBtn.disabled) loadStoredEvaluation();
 }
+
+document.getElementById("single-run-tabs").addEventListener("click", e => {
+  const btn = e.target.closest("[data-single-tab]");
+  if (btn) selectTab(btn.dataset.singleTab);
+});
 
 async function loadStoredEvaluation() {
   const id = currentRunId;
@@ -380,11 +436,6 @@ async function loadStoredEvaluation() {
     judgeResults.innerHTML = `<div class="error">Evaluation could not be loaded: ${escapeHtml(error.message)}</div>`;
   }
 }
-
-// Open evaluation section triggers loadStoredEvaluation (same logic as old tab click)
-evaluationSection.addEventListener("toggle", () => {
-  if (evaluationSection.open && currentRunId && !sendBtn.disabled && !judgeBtn.disabled) loadStoredEvaluation();
-});
 
 exampleSelect.addEventListener("change", () => {
   const uc = usecases.find((item) => item.id === usecaseSelect.value);
@@ -552,36 +603,80 @@ async function runDecision(open = true) {
   try {
     const response = await fetch(`/api/runs/${id}/decision`, {
       method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({priority: priority === "latency" ? "speed" : priority,
-        tie_breakers: tieBreaker.value === "none" ? [] : [tieBreaker.value === "latency" ? "speed" : tieBreaker.value],
-        require_schema_pass: runJson, minimum_score: runJson ? 9 : minReview, monthly_volume: 100000})
+      body: JSON.stringify({require_common_evidence: true, priority: priority === "latency" ? "speed" : priority,
+        tie_breakers: tieOrder[priority].map(value => value === "latency" ? "speed" : value),
+        require_schema_pass: runJson, minimum_score: runJson ? policy.fields / 10 : minReview, monthly_volume: 100000})
     });
     const data = await response.json();
     if (id !== currentRunId) return;
     if (!response.ok) throw Error(data.error || "Decision unavailable");
     const winner = data.recommendation;
     const name = models.find(m => m.id === winner)?.display_name || winner;
-    const excluded = (data.excluded || []).map(item =>
-      `<li>${escapeHtml(item.model_id)} — ${escapeHtml(item.reason)}</li>`).join("");
-    decisionContent.innerHTML = `<div class="decision-card"><p><strong>${goals[priority]}</strong> · ${qualityRule(runJson)}</p>
-      <h3>${escapeHtml(name || "No recommendation")}</h3><p>${escapeHtml(data.reason)}</p>
-      <ul>${excluded}</ul></div>`;
-    const basis = data.decision_basis;
-    if (basis) {
-      const inputRows = (basis.inputs || []).map(input => `<tr><td>${escapeHtml(input.model_id || "")}</td><td>${input.quality_score == null ? "—" : Number(input.quality_score).toFixed(2) + "/10"}</td><td>${input.latency_ms == null ? "—" : (Number(input.latency_ms) / 1000).toFixed(2) + "s"}</td><td>${input.cost_usd == null ? "—" : formatCost(Number(input.cost_usd))}</td><td>${input.schema_valid == null ? "—" : (input.schema_valid ? "Pass" : "Fail")}</td><td>${input.field_accuracy_percent == null ? "—" : Number(input.field_accuracy_percent).toFixed(0) + "%"}</td></tr>`).join("");
-      decisionContent.insertAdjacentHTML("beforeend", `<details class="decision-evidence"><summary>How this verdict was calculated</summary><p><strong>Formula:</strong> ${escapeHtml(basis.formula)}</p><p><strong>Order:</strong> ${escapeHtml(basis.primary)}${basis.tie_breakers?.length ? " → " + escapeHtml(basis.tie_breakers.join(" → ")) : ""}${basis.tie_breaker_used ? " (tie-breaker used: " + escapeHtml(basis.tie_breaker_used) + ")" : ""}</p><p><strong>Constraints:</strong> schema pass required: ${basis.constraints.schema_pass_required ? "yes" : "no"}; minimum quality: ${basis.constraints.minimum_quality_score == null ? "none" : basis.constraints.minimum_quality_score + "/10"}</p><table><thead><tr><th>Model</th><th>Quality</th><th>Latency</th><th>Cost</th><th>Schema</th><th>Field accuracy</th></tr></thead><tbody>${inputRows}</tbody></table></details>`);
-    }
-    if (winner && data.projected_cost_usd != null) {
-      decisionContent.insertAdjacentHTML("beforeend", `<p>Estimated monthly cost for 100,000 similar requests: ${formatCost(data.projected_cost_usd)}. Excludes reviews and retries.</p>`);
+    const basis = data.decision_basis || {};
+    const inputs = basis.inputs || [];
+    const primaryLabel = {quality: "Quality score", speed: "Latency", cost: "Cost"}[priority] || priority;
+    const fmtPrimary = (v) => priority === "cost" ? formatCost(v) : priority === "speed" ? `${(v / 1000).toFixed(2)}s` : `${Number(v).toFixed(1)}/10`;
+
+    // --- Winner banner with key stats ---
+    const winnerInput = inputs.find(r => r.model_id === winner);
+    let banner = `<div class="decision-banner">
+      <div class="decision-badge">${winner ? "Recommended" : "No winner"}</div>
+      <h3>${escapeHtml(name || "No recommendation")}</h3>`;
+    if (winnerInput) {
+      banner += `<div class="decision-stats">`;
+      if (winnerInput.quality_score != null) banner += `<span class="decision-stat"><strong>${Number(winnerInput.quality_score).toFixed(1)}/10</strong> quality</span>`;
+      if (winnerInput.latency_ms != null) banner += `<span class="decision-stat"><strong>${(winnerInput.latency_ms / 1000).toFixed(2)}s</strong> latency</span>`;
+      if (winnerInput.cost_usd != null) banner += `<span class="decision-stat"><strong>${formatCost(winnerInput.cost_usd)}</strong> cost</span>`;
+      banner += `</div>`;
     }
     if (winner && data.integration) {
-      const copy = document.createElement("button");
-      copy.textContent = "Copy model configuration";
-      copy.onclick = async () => {
-        try { await navigator.clipboard.writeText(JSON.stringify(data.integration, null, 2)); copy.textContent = "Copied"; }
-        catch { copy.textContent = "Clipboard unavailable"; }
+      banner += `<button class="banner-copy" data-copy-config title="Copy model configuration">📋</button>`;
+    }
+    banner += `</div>`;
+
+    // --- Comparison table ---
+    let compTable = "";
+    if (inputs.length) {
+      compTable = `<h4 class="decision-section-title">Model comparison</h4>
+        <div class="table-wrap"><table class="metrics-table"><thead><tr><th>Model</th><th>Quality</th><th>Latency</th><th>Cost</th><th>${escapeHtml(primaryLabel)} ★</th><th></th></tr></thead><tbody>`;
+      for (const row of inputs) {
+        const isW = row.model_id === winner;
+        const isExcl = (data.excluded || []).some(e => e.model_id === row.model_id);
+        const cls = isW ? ' class="decision-winner"' : isExcl ? ' class="decision-excluded"' : '';
+        const displayName = models.find(m => m.id === row.model_id)?.display_name || row.model_id;
+        compTable += `<tr${cls}><td>${escapeHtml(displayName)}</td>`;
+        compTable += `<td>${row.quality_score != null ? Number(row.quality_score).toFixed(1) + "/10" : "—"}</td>`;
+        compTable += `<td>${row.latency_ms != null ? (row.latency_ms / 1000).toFixed(2) + "s" : "—"}</td>`;
+        compTable += `<td>${row.cost_usd != null ? formatCost(row.cost_usd) : "—"}</td>`;
+        compTable += `<td><strong>${row.primary_value != null ? fmtPrimary(row.primary_value) : "—"}</strong></td>`;
+        compTable += `<td>${isW ? '<span class="eval-pass">✓ Selected</span>' : isExcl ? '<span class="eval-fail">✗ Excluded</span>' : ""}</td></tr>`;
+      }
+      compTable += `</tbody></table></div>`;
+    }
+
+    // --- Reasoning ---
+    let reasoning = `<h4 class="decision-section-title">Reasoning</h4><div class="decision-reasoning">`;
+    reasoning += `<p>Ranked by <em>${escapeHtml(primaryLabel.toLowerCase())}</em>`;
+    if (basis.tie_breaker_used) reasoning += `, tie-breaker: <em>${escapeHtml(basis.tie_breaker_used)}</em>`;
+    reasoning += `. ${escapeHtml(basis.formula || "")}</p>`;
+    if ((data.excluded || []).length) {
+      reasoning += `<p><strong>Excluded models:</strong></p><ul>`;
+      for (const item of data.excluded) reasoning += `<li>${escapeHtml(item.model_id)} — ${escapeHtml(item.reason)}</li>`;
+      reasoning += `</ul>`;
+    }
+    if (winner && data.projected_cost_usd != null) {
+      reasoning += `<p>Projected monthly cost at 100k requests: <strong>${formatCost(data.projected_cost_usd)}</strong>. Excludes reviews and retries.</p>`;
+    }
+    reasoning += `<p class="decision-caveat">Single-run evidence. Use a representative workload before deployment.</p></div>`;
+
+    decisionContent.innerHTML = `<div class="decision-card">${banner}${compTable}${reasoning}</div>`;
+    const copyBtn = decisionContent.querySelector("[data-copy-config]");
+    if (copyBtn && data.integration) {
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(data.integration, null, 2));
+        } catch {}
       };
-      decisionContent.append(copy);
     }
     if (open) selectTab("decision");
   } catch (error) {
@@ -625,15 +720,18 @@ function showVoteBar() {
 }
 
 function setBlindLock(locked) {
-  evaluationSection.classList.toggle("section-locked", locked);
-  decisionSection.classList.toggle("section-locked", locked);
+  document.querySelectorAll("#single-run-tabs .tab-button").forEach(btn => {
+    if (btn.dataset.singleTab !== "responses") {
+      btn.disabled = locked;
+      btn.style.opacity = locked ? ".45" : "";
+    }
+  });
   document.querySelectorAll(".panel-metrics").forEach((el) => {
     el.classList.toggle("hidden", locked);
   });
   if (locked) {
     judgePanel.classList.add("hidden");
-    evaluationSection.open = false;
-    decisionSection.open = false;
+    selectTab("responses");
   }
 }
 
@@ -658,6 +756,7 @@ async function submitVote(outcome, winnerInvId) {
         outcome,
         winner_invocation_id: winnerInvId || null,
         reason,
+        sample_id: selectedExampleId || "custom",
       }),
     });
     const data = await res.json();
@@ -743,6 +842,13 @@ async function sendComparison() {
     statusEl.textContent = "Enter a prompt.";
     return;
   }
+  const isJson = usecaseSelect.value === "extract-json";
+  const refText = referenceInput.value.trim();
+  if (isJson && inputSource === "custom" && !refText) {
+    statusEl.textContent = "Reference answer is required for Extract JSON with custom input.";
+    referenceInput.focus();
+    return;
+  }
 
   const systemPrompt = systemInput.value.trim() || null;
   const params = getParams();
@@ -760,6 +866,7 @@ async function sendComparison() {
   sendBtn.disabled = true;
   batchControls.refresh();
   cancelBtn.classList.remove("hidden");
+  responsesEmpty.hidden = true;
   panelsGrid.innerHTML = "";
   voteBar.classList.add("hidden");
   voteReason.classList.remove("hidden");
@@ -771,7 +878,15 @@ async function sendComparison() {
   decisionContent.textContent = "Waiting for results…";
   panelMap = {};
   currentRunId = null;
-  responsesSection.open = true;
+
+  let customReference = null;
+  if (inputSource === "custom" && refText) {
+    try {
+      customReference = JSON.parse(refText);
+    } catch {
+      customReference = refText;
+    }
+  }
 
   const reqBody = {
     model_ids: modelIds,
@@ -781,6 +896,7 @@ async function sendComparison() {
     usecase_id: usecaseSelect.value || null,
     dataset_id: (usecases.find((item) => item.id === usecaseSelect.value) || {}).dataset_id || null,
     example_id: selectedExampleId,
+    ...(customReference != null ? { reference_answer: customReference } : {}),
     ...params,
   };
 
@@ -822,7 +938,7 @@ async function sendComparison() {
             }
           }
         } else if (eventType === "comparison.completed") {
-          statusEl.textContent = `Finished (${data.status})`;
+          statusEl.textContent = "";
           if (data.status === "completed" || data.status === "partial") {
             finished = true;
             showVoteBar();
@@ -886,6 +1002,9 @@ async function retryInvocation(invocationId) {
         }
       }
     );
+    if (p.statusBadge.textContent === "done" && runGoal !== "compare") {
+      await askJudge();
+    }
   } catch (e) {
     setStatus(invocationId, "failed");
     p.body.innerHTML += `<div class="error">${escapeHtml(friendlyFailure("unknown", e.message))}</div>`;
@@ -912,11 +1031,10 @@ function resetForm() {
     usecaseSelect.dispatchEvent(new Event("change"));
   }
 
+  responsesEmpty.hidden = false;
   panelsGrid.innerHTML = "";
   decisionContent.textContent = "Compare models to see a recommendation.";
-  responsesSection.open = false;
-  evaluationSection.open = false;
-  decisionSection.open = false;
+  selectTab("responses");
   panelMap = {};
   currentRunId = null;
   isBlind = false;
@@ -981,6 +1099,7 @@ async function viewRun(runId) {
       }
       promptInput.value = run.prompt || promptInput.value;
     }
+    responsesEmpty.hidden = true;
     panelsGrid.innerHTML = "";
     panelMap = {};
     isBlind = run.blind || false;

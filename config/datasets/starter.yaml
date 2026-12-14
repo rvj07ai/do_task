@@ -4,11 +4,11 @@ version: "2.0"
 max_examples_per_usecase: 10
 examples:
   # ── General (10 examples exposed per evaluation) ───────────────
-  - id: general-lora-vs-full-finetuning
+  - id: general-database-indexing
     usecase_id: general
-    title: LoRA versus full fine-tuning
-    prompt: Explain the trade-offs between LoRA and full fine-tuning for a small engineering team. Include when each approach is appropriate.
-    reference_answer: "LoRA trains low-rank adapter parameters while freezing base weights; full fine-tuning updates all weights. LoRA usually reduces training memory and storage. Suitability and quality require workload evaluation."
+    title: Database indexing
+    prompt: Explain database indexing to a junior developer. Cover what an index is, when to add one, and the trade-offs of over-indexing.
+    reference_answer: "An index is a data structure that speeds up reads by mapping column values to row locations, similar to a book index. Add indexes on columns used in WHERE, JOIN, and ORDER BY clauses. Over-indexing slows writes, increases storage, and complicates schema changes."
     metadata: {provenance: hand-authored smoke example, verified: true}
   - id: general-cache
     usecase_id: general

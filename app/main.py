@@ -162,6 +162,7 @@ async def get_config() -> JSONResponse:
             "input_kind": uc.input_kind,
             "renderer_kind": uc.renderer_kind,
             "criteria": uc.criteria,
+            "coming_soon": uc.coming_soon,
             "examples": [
                 {
                     "id": example.id,
@@ -237,6 +238,7 @@ class RunRequest(BaseModel):
     usecase_id: str | None = None
     dataset_id: str | None = None
     example_id: str | None = None
+    reference_answer: object | None = None
 
 
 SHARED_PARAMS = ("temperature", "top_p", "max_tokens")
@@ -329,8 +331,24 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
                 if isinstance(example.reference_answer, dict):
                     reference_answer = example.reference_answer
 
+    if body.reference_answer is not None:
+        if isinstance(body.reference_answer, dict):
+            reference_answer = body.reference_answer
+            if reference_schema is None:
+                _type_map = {str: "string", int: "number", float: "number", bool: "boolean"}
+                reference_schema = {
+                    "type": "object",
+                    "properties": {
+                        k: {"type": _type_map.get(type(v), "string")}
+                        for k, v in body.reference_answer.items()
+                    },
+                    "required": list(body.reference_answer.keys()),
+                }
+        elif isinstance(body.reference_answer, str):
+            reference_answer = None  # string references stored but not used for field checks
+
     for mid in body.model_ids:
-        if mid not in enabled:
+        if mid not in enabled or enabled[mid].judge_only:
             return JSONResponse(  # type: ignore[return-value]
                 content={"error": f"Unknown or disabled model: {mid}"},
                 status_code=400,
@@ -615,9 +633,11 @@ class VoteRequest(BaseModel):
     outcome: str = Field(pattern=r"^(winner|tie|all_bad)$")
     winner_invocation_id: str | None = None
     reason: str | None = None
+    sample_id: str | None = None
 
 
 class DecisionRequest(BaseModel):
+    require_common_evidence: bool = False
     priority: str = Field(default="cost", pattern=r"^(cost|speed|quality)$")
     tie_breakers: list[str] = Field(default_factory=list, max_length=2)
     minimum_score: float | None = Field(default=None, ge=0)
@@ -642,6 +662,7 @@ async def vote_run(run_id: str, body: VoteRequest, request: Request) -> JSONResp
         )
 
     vote = {
+        "sample_id": body.sample_id or run.get("example_id") or "custom",
         "run_id": run_id,
         "outcome": body.outcome,
         "winner_invocation_id": body.winner_invocation_id,
@@ -669,6 +690,7 @@ async def decide_run(run_id: str, body: DecisionRequest) -> JSONResponse:
             minimum_score=body.minimum_score,
             require_schema_pass=body.require_schema_pass,
             monthly_volume=body.monthly_volume,
+            require_common_evidence=body.require_common_evidence,
         )
     )
 

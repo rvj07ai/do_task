@@ -36,6 +36,7 @@ models:
     input_price_per_m: 0.15
     output_price_per_m: 0.50
     params: [temperature, top_p, max_tokens]
+    judge_only: true
 
   - id: fake-fast
     provider: fake

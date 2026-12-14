@@ -67,3 +67,9 @@ def test_decision_abstains_when_metric_unknown() -> None:
 def test_volume_is_bounded() -> None:
     with pytest.raises(ValueError):
         recommend(_run(), monthly_volume=-1)
+
+
+def test_common_evidence_abstains_on_infrastructure_failure() -> None:
+    result = recommend(_run(), priority="quality", require_common_evidence=True)
+    assert result["recommendation"] is None
+    assert "comparable evidence" in result["reason"]

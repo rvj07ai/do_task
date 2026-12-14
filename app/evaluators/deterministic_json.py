@@ -75,6 +75,15 @@ def evaluate_json_output(
             invocation_id=invocation_id,
             model_id=model_id,
             error="Invalid JSON",
+            scores={
+                "json_parse": 0,
+                "schema_valid": 0,
+                **(
+                    {"reference_fields_correct": 0, "reference_field_accuracy_percent": 0}
+                    if reference_answer is not None
+                    else {}
+                ),
+            },
             details={"reference_available": reference_answer is not None},
         )
 

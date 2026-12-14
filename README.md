@@ -1,215 +1,241 @@
 # ModelLens
 
-**Stop guessing which LLM is right for your workload.** ModelLens sends one prompt to multiple models on DigitalOcean Serverless Inference, streams every answer side by side, and helps you pick a winner — with real metrics, blind voting, deterministic checks, and an AI judge.
+ModelLens is a FastAPI application for comparing DigitalOcean Serverless Inference models on a real workload. It supports side-by-side responses, task-specific evaluation, and an evidence-based decision assistant.
 
-## What ModelLens does
+**Compare → Read responses → Evaluate → Decide**
 
-You have a task (summarise a report, extract invoice fields, answer a question). Multiple models can do it, each at a different price, speed, and quality level. ModelLens lets you:
+This repository is a developer-facing proof of concept. Starter datasets are smoke-test fixtures, not production benchmarks or universal model rankings.
 
-1. **Compare** — Send the same prompt to 2–4 models simultaneously and watch them stream in parallel panels.
-2. **Measure** — See time-to-first-token, total latency, token counts, and cost per model instantly.
-3. **Evaluate** — Run deterministic checks (JSON validity, schema compliance, reference field accuracy) and/or an LLM-as-judge with use-case-specific rubrics.
-4. **Decide** — Set your priority (cost, speed, or quality) and constraints; the Decision Assistant recommends a model from the evidence of this run — no extra inference needed.
+## Requirements
 
-There are two modes of operation:
+- Python 3.12
+- Poetry
+- A DigitalOcean Model Access Key for live inference
+- Docker is optional
 
-| Mode | What it does | Best for |
-|------|-------------|----------|
-| **Single example** | Compare model responses side by side on one prompt | Exploratory comparison, quick gut-check |
-| **Dataset evaluation** | Run all 20 starter examples through every selected model, then see tabular results with averaged scores | Evidence-based model selection for a workload |
-
-## Quick start
+## Run locally
 
 ```bash
-# Install dependencies
 poetry install
-
-# Set your DigitalOcean API key
 cp .env.example .env
-# Edit .env and set DO_MODEL_ACCESS_KEY=<your key>
+```
 
-# Run (fake models work without a key)
+Set `DO_MODEL_ACCESS_KEY` in `.env`, then run:
+
+```bash
 make dev
-# Open http://localhost:8080
 ```
 
-## User guide
+Open http://localhost:8080. Fake providers in the test suite do not require an API key.
 
-### Layout
+Optional runtime settings:
 
-```
-+-------------------------------------------+
-| ModelLens                                  |
-+------------+------------------------------+
-|            | Models [chip picker]          |
-| Playground | Prompt [textarea]             |
-|            | > Advanced settings           |
-| USE CASES  | [Blind] [Compare] [Cancel]    |
-| * General  |------------------------------|
-|   Summarise| Summary strip                 |
-|   JSON     | Tabs: Responses | Performance |
-|            |       Evaluation | Decision   |
-|            |                              |
-| (clock)    |                              |
-| History    |                              |
-+------------+------------------------------+
+```dotenv
+DO_MODEL_ACCESS_KEY=your-key
+RATE_LIMIT_RPM=30
+MODEL_TIMEOUT_S=200
+MAX_INPUT_CHARS=20000
 ```
 
-- **Sidebar** — Switch between Playground (compose + compare) and use-case workspaces. History is at the bottom.
-- **Input source** — Three mutually exclusive modes:
-  - *Starter example* — Pick a pre-built example; prompt is read-only to preserve reference integrity.
-  - *Custom input* — Write your own prompt.
-  - *Platform dataset* — Evaluate all 20 starter examples for the selected use case at once.
+## Run with Docker
 
-### Use cases
+From the repository root:
 
-Each use case configures the system prompt, evaluation rubric, and starter examples automatically.
+```bash
+docker build -t modellens .
+docker run --rm -p 8080:8080 --env-file .env modellens
+```
 
-| Use case | What it evaluates | Starter examples | Evaluation type |
-|----------|-------------------|------------------|-----------------|
-| **General** | Helpfulness, correctness, instruction following, concision | 20 | Advisory LLM judge |
-| **Summarise** | Faithfulness, coverage, readability, concision | 20 | Advisory LLM judge |
-| **Extract JSON** | JSON validity, schema compliance, reference field accuracy | 20 (invoice extraction) | Deterministic + advisory |
+Open http://localhost:8080. Rebuild after source or frontend changes:
 
-### Single-example comparison
+```bash
+docker rm -f modellens 2>/dev/null || true
+docker build --no-cache -t modellens .
+docker run --name modellens --rm -p 8080:8080 --env-file .env modellens
+```
 
-1. Select a use case in the sidebar (or stay on General).
-2. Pick a starter example or write your own prompt.
-3. Add 2–4 models from the chip picker.
-4. Click **Compare models**. Each model streams its response in a separate panel.
-5. Browse the result tabs:
-   - **Responses** — Side-by-side model outputs with rendered Markdown.
-   - **Performance** — TTFT, total time, tokens, cost per model; summary strip highlights fastest, cheapest, and longest/shortest.
-   - **Evaluation** — Deterministic checks (Extract JSON) and/or advisory judge scores. Click "Run advisory judge" to trigger rubric-based scoring.
-   - **Decision** — Set a priority and constraints; get a recommendation from this run's data.
+DigitalOcean App Platform remains a single-container deployment using the existing `Dockerfile`, `Procfile`, and `.do/app.yaml`. Set `DO_MODEL_ACCESS_KEY` as a runtime secret; the other settings are optional runtime variables.
 
-### Dataset evaluation
+## Product workflow
 
-1. Select a use case (Summarise or Extract JSON recommended — General works too).
-2. Click **Platform dataset** as the input source.
-3. Add 2–4 models.
-4. Click **Run dataset evaluation**. The coordinator runs up to 10 examples sequentially, with models running concurrently within each example.
-5. Browse results in tabular format:
-   - **Responses** — Example-by-model grid with truncated previews.
-   - **Performance** — Aggregated metrics per model (mean latency, mean TTFT, total/mean cost).
-   - **Evaluation** — Combined table: deterministic metrics (for JSON) + advisory scores + a weighted final score per model, plus a per-example breakdown. Click "Run advisory judge" to add rubric scores (extra API calls).
-   - **Decision** — Set objective and quality thresholds; get a recommendation backed by the full dataset evidence.
+The sidebar contains three use cases:
 
-### Walkthrough: Invoice extraction
+| Use case | Purpose | Evaluation |
+|---|---|---|
+| General | General knowledge questions | Advisory rubric scores |
+| Summarise | Business and document summaries | Advisory rubric scores |
+| Extract JSON | Structured invoice-style extraction | Deterministic JSON checks, with optional advisory review |
 
-This scenario demonstrates the full workflow from comparison to model selection.
+For each use case, choose a starter example, use Custom input, or choose the Platform dataset. Starter inputs preserve their reference data; custom input is editable. Platform dataset prompts remain visible while the dataset runs.
 
-| Step | Action | What to expect |
-|------|--------|----------------|
-| 1 | Select **Extract JSON** in the sidebar | JSON-specific workspace with deterministic evaluation |
-| 2 | Choose **Platform dataset** as input source | 20 invoice examples queued |
-| 3 | Pick 2–3 models | 40–60 planned inference calls shown |
-| 4 | Click **Run dataset evaluation** | Models stream through all 20 invoices |
-| 5 | Open **Evaluation** tab | Per-model summary: JSON validity, schema pass rate, field accuracy %. Click "Run advisory judge" to add rubric scores |
-| 6 | Check the **Final score** column | Weighted 60% field accuracy + 40% advisory, averaged across all examples |
-| 7 | Open **Decision** tab | Set priority to "Lowest cost" with schema 100% and field accuracy 90% |
-| 8 | Read the recommendation | The cheapest model that meets quality thresholds wins |
-| 9 | Click **Copy model configuration** | Ready for integration |
+The result area has the same three tabs in single-example and dataset modes:
 
-**Example outcome:** Model A has 100% schema compliance and 95% field accuracy at $0.0003/request. Model B is cheaper but only 75% accurate. With a 90% accuracy threshold, the Decision Assistant recommends Model A — data-driven selection, not guesswork.
+- **Responses** — model outputs; cards show total latency and cost.
+- **Evaluation** — quality evidence plus latency and cost. Single examples show direct measurements; datasets show aggregate quality, average latency, and total evaluation cost.
+- **Decision** — the only tab that recommends a model. It applies hard quality constraints first, then ranks eligible models using the selected objective and fixed internal tie-break rules. If evidence is incomplete or no model qualifies, it abstains.
 
-### Blind mode
+The separate Performance tab and top-level fastest/cheapest summary are not part of the current interface. Lower-level latency, token, usage, and cost data remain available to evaluation and decision logic where needed.
 
-Check **Blind comparison** before running. Model names, metrics, and evaluation are hidden until you vote. This reduces bias when judging response quality subjectively. After voting, everything is revealed.
+## Dataset evaluation
+
+Platform datasets contain up to 10 hand-authored examples per use case. They exercise the end-to-end flow locally; they do not establish statistically representative quality claims.
+
+Dataset execution runs up to five examples concurrently, with the selected models
+running in parallel within each example (up to 15 inference calls with three models).
+Advisory review runs up to five example reviews concurrently after inference; each
+review processes its model responses sequentially, limiting judge concurrency to
+five calls per browser batch. Limits live in `static/concurrency.js`.
+Cancellation stops scheduling and cancels all known active inference runs. Stopping
+review lets active reviews finish and prevents queued reviews from starting.
+Provider rate limits and existing retry/backoff still apply; concurrency does not
+increase the account's request quota.
+
+The worker pool starts the next queued example whenever a slot becomes free.
+Results stay in dataset order even when requests finish in a different order.
+With two selected models the inference limit is 10 simultaneous calls; with three,
+it is 15. These limits apply per browser batch, not globally across users.
+Extract JSON checks run locally and do not consume judge calls.
+
+To change the limits, edit `sampleConcurrency` and `reviewConcurrency` in
+`static/concurrency.js`, then rebuild the Docker image if using Docker.
+No new platform environment variables are required.
+
+Dataset results include completed examples and response coverage, deterministic JSON validity/schema/field accuracy where references exist, advisory rubric scores when enabled, average latency, and total cost. Missing or failed evidence is shown as unknown/incomplete rather than silently converted to zero. A failed model/example can be retried when retry is available.
+
+### Shared evidence and decision rules
+
+Models are compared on the same examples for each metric. Quality, latency, and cost can have different shared sample sets; the Evaluation table shows their coverage.
+
+For example, if both models answer five examples but one judge review fails, quality uses the same four reviewed examples for both models. Latency and cost can still use all five when measurements exist.
+
+```text
+Shared evidence → Coverage check → Aggregate quality requirements
+                → Quality / Cost / Latency → Fixed tie-break → Verdict
+```
+
+Defaults live in `static/decision-policy.js`:
+
+- At least 80% common quality coverage; cost/latency objectives also require 80% coverage for their metric.
+- General and Summarise: average advisory quality at least 7/10.
+- Extract JSON: schema compliance at least 90% and common-example field accuracy at least 90%.
+- Quality ties use cost then latency; cost ties use quality then latency; latency ties use quality then cost.
+
+Coverage is rounded up: three examples require three shared examples, five require four, and ten require eight. Quality uses average criterion scores for advisory tasks and micro-averaged reference field accuracy for JSON. Schema compliance uses all planned examples as its denominator, with missing responses separately shown in coverage.
+
+Dataset latency is the mean over shared measured samples. Total cost is the sum over shared cost samples, used consistently in Evaluation and Decision. This is explicitly labelled as common-sample cost, not the full bill; costs outside that subset remain in invocation records. Missing measurements remain unknown.
+
+Invalid JSON and schema failures are negative quality evidence. Failed invocations and unavailable judge reviews are missing evidence. A missing example reduces coverage without automatically eliminating its model. Insufficient common coverage causes abstention across the selected models; failing an aggregate quality threshold excludes that model.
+
+For a single example there is no smaller shared subset. The UI requests abstention if any selected model lacks a completed response, usable quality evidence, or the selected operational metric. Existing API callers retain their previous behavior unless they enable `require_common_evidence`.
+
+Empty or unparseable judge JSON receives one application-level retry. Transport exceptions are handled by the provider SDK's retry behavior and then reported as evaluation errors; the application does not guarantee one extra retry for every infrastructure failure.
 
 ## Models
 
-| App ID | Upstream (DO) | Input $/M | Output $/M | Default |
-|--------|--------------|-----------|------------|---------|
-| deepseek-v4-flash | deepseek-v4-flash-0731 | $0.14 | $0.28 | Yes |
-| deepseek-v4-pro | deepseek-v4-pro-0813 | $1.32 | $3.96 | |
-| deepseek-v4.1-flash | deepseek-v4.1-flash | $0.30 | $1.20 | |
-| glm-5.3-flash | glm-5.3-flash | $0.15 | $0.50 | |
-| kimi-k2.6 | kimi-k2.6 | $0.95 | $4.00 | Yes |
+These models are available for comparison:
 
-Plus `fake-fast`, `fake-slow`, `fake-flaky` for offline development.
+| Application ID | Upstream model | Default |
+|---|---|---|
+| `deepseek-v4-flash` | `deepseek-v4-flash-0731` | Yes |
+| `deepseek-v4-pro` | `deepseek-v4-pro-0813` | Yes |
+| `deepseek-v4.1-flash` | `deepseek-v4.1-flash` | No |
 
-## API
+`glm-5.3-flash` is configured as the advisory judge only and is not offered in the comparison picker. `fake-*` providers are offline test fixtures.
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/config` | Models, use cases, limits |
-| GET | `/api/models` | Model catalog |
-| POST | `/api/runs` | Start comparison (SSE stream) |
-| GET | `/api/runs/{id}` | Get run details |
-| GET | `/api/runs` | List runs (paginated) |
-| POST | `/api/runs/{id}/cancel` | Cancel running comparison |
-| POST | `/api/invocations/{id}/retry` | Retry failed model (SSE) |
-| POST | `/api/runs/{id}/vote` | Submit vote |
-| POST | `/api/runs/{id}/evaluate` | Run LLM judge |
-| POST | `/api/runs/{id}/decision` | Decision assistant |
+## API surface
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/config` | Models, use cases, datasets, and limits |
+| GET | `/api/models` | Public comparison model catalog |
+| POST | `/api/runs` | Start a comparison and receive the SSE stream |
+| GET | `/api/runs/{id}` | Read a run and its invocations |
+| POST | `/api/runs/{id}/cancel` | Cancel a running comparison |
+| POST | `/api/invocations/{id}/retry` | Retry an eligible failed invocation |
+| POST | `/api/runs/{id}/vote` | Save a blind-comparison vote |
+| POST | `/api/runs/{id}/evaluate` | Run evaluation or advisory review |
+| POST | `/api/runs/{id}/decision` | Calculate the decision from the current run |
 | GET | `/healthz` | Health check |
-| GET | `/docs` | OpenAPI docs |
+| GET | `/docs` | FastAPI OpenAPI documentation |
 
-## Development
+## Development commands
+
+The evaluation validation suite uses Node.js (for the production browser scoring
+module) in addition to Python. Put Node on PATH, or set `NODE_BINARY` to its
+executable path. Missing Node fails this suite explicitly; it is not silently skipped.
+
+Run focused evaluation/decision validation:
 
 ```bash
-make dev          # uvicorn --reload on :8080
-make test         # offline tests (< 1 min)
-make test-live    # live API tests (needs key)
-make lint         # ruff + mypy
+poetry run python -m pytest tests/unit/test_evaluation_validation.py -v
+node --test tests/batch.test.mjs tests/concurrency.test.mjs
 ```
 
+This loads all three configured datasets, runs the real deterministic evaluator
+or advisory evaluator with mocked transport, and sends the resulting evidence to
+the production JavaScript aggregation/decision module. Checks cover coverage
+boundaries, partial responses, missing and recovered reviews, mismatched evaluator
+versions, quality gates, unknown metrics, exact ties, micro-averaging, sample-order
+invariance, and agreement with single-example decisions. The JavaScript suite also
+enumerates all 1,024 response-availability patterns for two models over five samples.
+Concurrency tests verify five overlapping samples, stable result association,
+cancellation of every active run (including late-arriving run IDs), bounded review
+workers, and stopping the queue after transport uncertainty.
+These are offline correctness checks; they do not establish live-provider reliability
+or judge agreement with human reviewers.
 
-### Verification commands
+Latest offline verification after the concurrency change: 232 Python tests and
+15 JavaScript tests passed. Ruff checks and application mypy checks passed.
+Repository-wide formatting still reports five pre-existing files requiring formatting.
+No live-provider or manual browser testing was performed in this verification run.
 
-Run these from the project root. The first command runs the complete offline suite. The second runs all three dataset journeys—General, Summarise, and Extract JSON—through comparison, evaluation, and decision.
+```bash
+make test         # offline tests
+make lint         # Ruff and mypy
+make test-live    # opt-in live API tests; requires a key
+```
+
+Complete offline verification:
 
 ```cmd
 .venv\Scripts\python.exe -m pytest tests\ -v
+```
+
+End-to-end offline dataset journey for General, Summarise, and Extract JSON:
+
+```cmd
 .venv\Scripts\python.exe -m pytest tests\unit\test_user_journeys.py::TestTrack6UsecaseConfig::test_all_dataset_examples_complete_evaluate_and_decide -v
 ```
 
-The dataset journey test uses offline fake providers and does not require an API key. Live inference checks are opt-in:
+Live inference tests are opt-in and can incur provider usage:
 
 ```cmd
 .venv\Scripts\python.exe -m pytest tests\integration\test_live_do.py -m live -v
 ```
 
-## Stack
-
-- Python 3.12, FastAPI, uvicorn, asyncio
-- OpenAI Python SDK (pointing at DO Inference)
-- Vanilla HTML/JS/CSS frontend — no build step, light theme
-- JSONL append-only persistence — no database
-- Poetry for packaging
-- Docker single-container deployment on DigitalOcean App Platform
-
 ## Project structure
 
-```
-app/
-  main.py              FastAPI app + routes
-  settings.py          Environment config (pydantic-settings)
-  registry/            YAML config loading + validation
-  providers/           Provider protocol, OpenAI-compat, FakeProvider
-  orchestrator/        Fan-out runner, SSE events
-  metrics.py           Cost, TTFT, tokens/s, summary strip
-  store.py             JSONL persistence for runs + votes
-  cache.py             Inference cache (CachedProvider wraps a Provider)
-  decision.py          Rule-based decision assistant
-  evaluators/          LLM-as-judge + deterministic JSON evaluator
-  guards/              Rate limiting, input size + model count validation
-static/                Frontend (HTML, JS, CSS)
-config/                YAML configs (providers, models, use cases, evaluators)
-config/datasets/       Starter dataset v2.0 (up to 10 examples per use case)
-tests/unit/            155 offline unit tests
-tests/contract/        10 provider contract tests
-tests/integration/     Live API tests (opt-in via make test-live)
+```text
+app/                 FastAPI routes, orchestration, providers, evaluation, and decisions
+static/              Vanilla HTML, CSS, and JavaScript frontend
+config/               Model, use-case, evaluator, and dataset configuration
+config/datasets/      Versioned starter fixtures
+tests/unit/           Offline unit and journey tests
+tests/contract/       Provider contract tests
+tests/integration/    Opt-in live API tests
 ```
 
-## Important notes
+The application uses Python asyncio, the OpenAI-compatible DigitalOcean provider, vanilla frontend assets, and append-only JSONL persistence. It does not require React, npm, a database, Redis, or a queue.
 
-- **Starter dataset is illustrative, not a benchmark.** The 10 examples per use case are hand-authored smoke tests. Evaluate a representative workload before deploying to production.
-- **Costs are estimates.** Reported costs use provider-reported token counts and listed prices. Unreported retries, judge calls, and infrastructure costs are excluded.
-- **Ephemeral storage.** Run data is stored in local JSONL files. On App Platform the disk is ephemeral; data does not survive restarts.
-- **Batch state is in-memory.** Closing or reloading during a dataset evaluation loses the aggregate view. Individual child runs are persisted in History.
-- **Advisory scores are not verified correctness.** The LLM judge provides rubric-based opinions, not ground truth. Deterministic checks (Extract JSON) are objective.
+## Limitations
+
+- Starter datasets are small, hand-authored smoke fixtures and do not prove model superiority.
+- Advisory judge scores are rubric-based opinions, not ground truth.
+- JSON deterministic checks apply only when a compatible reference schema and expected values are supplied.
+- Costs use provider-reported usage and configured price snapshots; retries, judge calls, and infrastructure are separate.
+- Local JSONL storage is intended for this proof of concept. App Platform storage is ephemeral.
+- BYOD uploads, large batch jobs, durable experiment management, authentication, and production routing are outside the current scope.
 
 ## License
-not for distribution
+
+Not for redistribution.

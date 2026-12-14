@@ -1,5 +1,7 @@
 // In-memory coordinator. Child runs use the existing SSE and persistence contracts.
+import { concurrent, sampleConcurrency } from "./concurrency.js";
 import { streamSSE } from "./stream.js";
+import { policy, tieOrder } from "./decision-policy.js";
 
 const number = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const mean = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
@@ -17,8 +19,23 @@ export function advisoryScores(batch) {
   return signature.size === 1 ? scores : new Map();
 }
 
+function commonChildren(batch, usable) {
+  return batch.children.filter(child => batch.model_ids.every(model => {
+    const inv = child.run?.invocations?.find(i => i.model_id === model);
+    const ev = child.run?.evaluations?.find(e => e.invocation_id === inv?.id);
+    return inv?.status === "completed" && usable(inv, ev, child);
+  }));
+}
 export function aggregate(batch) {
   const advisory = advisoryScores(batch);
+  const json = batch.usecase_id === "extract-json";
+  const commonQuality = commonChildren(batch, (inv, ev, child) => json
+    ? Boolean(child.example.reference_answer && (ev?.error === "Invalid JSON" ||
+        number(ev?.scores?.reference_fields_correct)))
+    : advisory.has(inv.id));
+  const commonLatency = commonChildren(batch, inv => number(inv.total_ms));
+  const commonCost = commonChildren(batch, inv => number(inv.cost_usd));
+  const commonResponses = commonChildren(batch, () => true);
   return batch.model_ids.map(model_id => {
     const rows = batch.children.map(child => {
       const invocation = child.run?.invocations?.find(i => i.model_id === model_id);
@@ -49,8 +66,24 @@ export function aggregate(batch) {
     }
     const costs = rows.map(r => r.invocation?.cost_usd).filter(number);
     const n = batch.children.length;
+    const paired = children => children.map(c => c.run.invocations.find(i => i.model_id === model_id));
+    let commonMatched = 0, commonExpected = 0;
+    for (const child of commonQuality) {
+      const inv = child.run.invocations.find(i => i.model_id === model_id);
+      const ev = child.run.evaluations.find(e => e.invocation_id === inv.id);
+      if (json) {
+        commonExpected += Object.keys(child.example.reference_answer).length;
+        commonMatched += ev.error === "Invalid JSON" ? 0 : ev.scores.reference_fields_correct;
+      }
+    }
     return {
       model_id, planned: n, successful: successful.length, evaluated,
+      common_quality: commonQuality.length, common_response: commonResponses.length,
+      common_latency: commonLatency.length, common_cost: commonCost.length,
+      comparable_field_percent: commonExpected ? 100 * commonMatched / commonExpected : null,
+      comparable_advisory_mean: mean(paired(commonQuality).map(i => advisory.get(i.id)).filter(number)),
+      comparable_latency: mean(paired(commonLatency).map(i => i.total_ms)),
+      comparable_cost: commonCost.length ? paired(commonCost).reduce((sum, i) => sum + i.cost_usd, 0) : null,
       advisory_evaluated: successful.filter(r => advisory.has(r.invocation.id)).length,
       advisory_mean: mean(successful.filter(r => advisory.has(r.invocation.id)).map(r => advisory.get(r.invocation.id))),
       failed: rows.filter(r => r.invocation?.status === "failed" || (!r.invocation && r.error)).length,
@@ -67,63 +100,68 @@ export function aggregate(batch) {
   });
 }
 
-export function decide(batch, objective, schemaThreshold = 100, fieldThreshold = 90, minimumAdvisory = null, tieBreaker = null) {
+export function decide(batch, objective, schemaThreshold = policy.schema, fieldThreshold = policy.fields,
+  minimumAdvisory = policy.advisory, unusedTieBreaker = null, rows = aggregate(batch)) {
   const json = batch.usecase_id === "extract-json";
-  if (![schemaThreshold, fieldThreshold].every(v => number(v) && v <= 100))
-    return { winners: [], excluded: [], reason: "Thresholds must be between 0 and 100." };
-  if (minimumAdvisory !== null && (!number(minimumAdvisory) || minimumAdvisory > 10))
-    return { winners: [], excluded: [], reason: "Advisory threshold must be 0–10." };
-  const metric = { cost: "mean_cost", latency: "mean_latency", quality: json ? "field_percent" : "advisory_mean" }[objective];
+  const metrics = { quality: json ? "comparable_field_percent" : "comparable_advisory_mean",
+    latency: "comparable_latency", cost: "comparable_cost" };
+  const fail = reason => ({ winners: [], excluded: [], reason });
+  if (![schemaThreshold, fieldThreshold].every(value => number(value) && value <= 100)
+      || (minimumAdvisory !== null && (!number(minimumAdvisory) || minimumAdvisory > 10)))
+    return fail("Invalid quality requirements.");
+  if (!metrics[objective]) return fail("Unknown objective.");
+  if (["running", "cancelled"].includes(batch.status)) return fail("Evaluation is incomplete.");
+  const first = rows[0];
+  const required = Math.ceil(batch.children.length * policy.coverage);
+  if (!first || !required || first.common_quality < required)
+    return fail("Not enough comparable quality evidence. At least " + required + " shared examples are required.");
+  if (objective !== "quality" && first["common_" + objective] < required)
+    return fail(objective + " comparison unavailable: insufficient comparable measurements.");
   const excluded = [], eligible = [];
-  for (const row of aggregate(batch)) {
+  for (const row of rows) {
     let reason = "";
-    if (!metric) reason = "Unknown objective";
-    else if (batch.status === "running" || batch.status === "cancelled") reason = "Batch incomplete";
-    else if (row.successful !== row.planned) reason = "Incomplete successful inference coverage";
-    else if (json && (row.evaluated !== row.planned || row.reference_coverage !== row.planned)) reason = "Incomplete quality evidence";
-    else if (json && row.schema_percent < schemaThreshold) reason = "Schema threshold failed";
-    else if (json && row.field_percent < fieldThreshold) reason = "Reference accuracy threshold failed";
-    else if (!json && (objective === "quality" || minimumAdvisory !== null) && row.advisory_evaluated !== row.planned) reason = "Incomplete comparable advisory evidence; run the optional judge";
-    else if (!json && minimumAdvisory !== null && row.advisory_mean < minimumAdvisory) reason = "Advisory threshold failed";
-    else if (objective === "cost" && row.cost_coverage !== row.planned) reason = "Incomplete cost coverage";
-    else if (objective === "latency" && row.latency_samples !== row.planned) reason = "Incomplete latency coverage";
-    else if (!number(row[metric])) reason = "Required metric unavailable";
+    if (json && row.schema_percent < schemaThreshold) reason = "Aggregate schema requirement not met.";
+    else if (json && row.comparable_field_percent < fieldThreshold) reason = "Aggregate field accuracy requirement not met.";
+    else if (!json && minimumAdvisory !== null && row.comparable_advisory_mean < minimumAdvisory)
+      reason = "Advisory quality requirement not met.";
     if (reason) excluded.push({ model_id: row.model_id, reason });
     else eligible.push(row);
   }
-  const best = eligible.length ? (objective === "quality" ? Math.max : Math.min)(...eligible.map(r => r[metric])) : null;
-  const winners = eligible.filter(r => r[metric] === best);
-  let finalWinners = winners;
+  let winners = eligible;
   let tieBreakerUsed = null;
-  if (finalWinners.length > 1 && tieBreaker && tieBreaker !== objective) {
-    const tieMetric = { cost: "mean_cost", latency: "mean_latency", quality: json ? "field_percent" : "advisory_mean" }[tieBreaker];
-    if (tieMetric && finalWinners.every(row => number(row[tieMetric]))) {
-      const tieBest = tieBreaker === "quality" ? Math.max(...finalWinners.map(row => row[tieMetric])) : Math.min(...finalWinners.map(row => row[tieMetric]));
-      finalWinners = finalWinners.filter(row => row[tieMetric] === tieBest);
-      tieBreakerUsed = tieBreaker;
-    }
+  for (const criterion of [objective, ...tieOrder[objective]]) {
+    if (!winners.length) break;
+    if (criterion !== objective && winners.length === 1) break;
+    if (criterion !== "quality" && first["common_" + criterion] < required) continue;
+    const key = metrics[criterion];
+    if (!winners.every(row => number(row[key]))) continue;
+    const best = (criterion === "quality" ? Math.max : Math.min)(...winners.map(row => row[key]));
+    winners = winners.filter(row => row[key] === best);
+    if (criterion !== objective) tieBreakerUsed = criterion;
   }
-  return { winners: finalWinners, excluded, tieBreakerUsed, reason: !finalWinners.length ? "No model qualifies. Inspect coverage or revise constraints."
-    : finalWinners.length > 1 ? "Tie on the selected metric; no tie-breaker had decisive evidence."
-    : tieBreakerUsed ? "Primary metric tied; resolved using " + tieBreakerUsed + "."
-    : eligible.length === 1 ? "Only one eligible model; no comparative evidence among eligible models."
-    : !json && objective !== "quality" && minimumAdvisory === null ? "Operational-only comparison; quality unverified."
-    : json
-      ? "Selected from aggregate dataset quality evidence and complete coverage."
-      : "Selected from models meeting the configured quality and coverage requirements." };
+  const coverage = " Quality comparison uses " + first.common_quality + "/" + first.planned +
+    " shared examples. Response failures and unavailable reviews remain visible in coverage.";
+  return { winners, excluded, tieBreakerUsed, reason: (!winners.length
+    ? "No model meets the configured quality requirements."
+    : winners.length > 1 ? "Models are effectively tied based on available evidence."
+    : "Selected by " + objective + " after applying aggregate quality requirements.") + coverage };
 }
 
 export class BatchCoordinator {
   constructor({ stream = streamSSE, fetcher = (...args) => fetch(...args), update = () => {} } = {}) {
-    Object.assign(this, { stream, fetcher, update, active: false, stopping: false, runId: null });
+    Object.assign(this, { stream, fetcher, update, active: false, stopping: false });
+    this.runIds = new Set();
   }
   async cancel() {
     this.stopping = true;
-    if (this.runId) {
-      const response = await this.fetcher("/api/runs/" + this.runId + "/cancel", { method: "POST" });
-      if (!response.ok && response.status !== 404) throw Error("Active-run cancellation failed; no further examples will be scheduled.");
-    }
+    const results = await Promise.allSettled([...this.runIds].map(async id => {
+      const response = await this.fetcher("/api/runs/" + id + "/cancel", {method:"POST"});
+      if (!response.ok && response.status !== 404) throw Error("Could not cancel an active run.");
+    }));
+    if (results.some(result => result.status === "rejected"))
+      throw Error("Some active runs could not be cancelled; no further examples will start.");
   }
+
   async start(examples, request) {
     if (this.active) throw Error("A batch is already running.");
     if (!examples.length || examples.length > 10 || request.model_ids.length < 2 ||
@@ -139,9 +177,8 @@ export class BatchCoordinator {
     };
     this.batch = batch;
     try {
-      for (const child of batch.children) {
-        if (this.stopping) break;
-        child.status = "running"; this.runId = null;
+      await concurrent(batch.children, sampleConcurrency, async child => {
+        child.status = "running";
         this.update(batch);
         const terminals = new Set();
         try {
@@ -149,7 +186,7 @@ export class BatchCoordinator {
             ...request, prompt: child.example.prompt, example_id: child.example.id, blind: false,
           }, (type, event) => {
             if (type === "comparison.started") {
-              this.runId = event.run_id; child.run_id = event.run_id;
+              this.runIds.add(event.run_id); child.run_id = event.run_id;
               if (this.stopping) this.cancel().catch(() => {});
             }
             if (type === "invocation.completed" || type === "invocation.failed") terminals.add(event.invocation_id);
@@ -168,21 +205,21 @@ export class BatchCoordinator {
           child.error = error.message;
           child.status = this.stopping ? "cancelled" : "failed";
           // Stop after transport uncertainty: an unobserved server run may still be active.
-          if (this.runId) {
+          if (child.run_id) {
             this.stopping = true;
             await this.cancel().catch(() => {});
           }
         }
         batch.terminal += terminals.size;
-        this.runId = null;
+        this.runIds.delete(child.run_id);
         this.update(batch);
-      }
+      }, () => this.stopping);
       for (const child of batch.children) if (child.status === "pending") child.status = "cancelled";
       batch.status = this.stopping ? "cancelled" : batch.children.every(c => c.status === "completed") ? "completed"
         : batch.children.some(c => c.run?.invocations?.some(i => i.status === "completed")) ? "partial" : "failed";
     } finally {
       batch.finished_at = new Date().toISOString();
-      this.active = false; this.runId = null; this.update(batch);
+      this.active = false; this.runIds.clear(); this.update(batch);
     }
     return batch;
   }

@@ -38,6 +38,7 @@ class UseCaseConfig(BaseModel):
     renderer_kind: str = "markdown"
     evaluator_ids: list[str] = Field(default_factory=list)
     criteria: list[str] = Field(default_factory=list)
+    coming_soon: bool = False
 
     @field_validator("input_kind")
     @classmethod

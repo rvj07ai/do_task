@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-from contextlib import suppress
 from typing import Any
 
 from openai import APIStatusError, AsyncOpenAI
@@ -106,7 +105,7 @@ class LLMJudge:
                         if attempt
                         else ""
                     )
-                    request_kwargs = {
+                    request_kwargs: dict[str, Any] = {
                         "model": self.judge_model,
                         "messages": [
                             {
@@ -149,8 +148,10 @@ class LLMJudge:
                 scores: dict[str, int] = {}
                 for k in score_keys:
                     if k in parsed:
-                        with suppress(ValueError, TypeError):
-                            scores[k] = int(float(str(parsed[k])))
+                        value = float(str(parsed[k]))
+                        if not value.is_integer() or not 1 <= value <= 10:
+                            raise ValueError("Judge scores must be integers between 1 and 10")
+                        scores[k] = int(value)
                 if self.config.criteria and set(scores) != set(score_keys):
                     raise ValueError(
                         "Judge must return every rubric criterion; "

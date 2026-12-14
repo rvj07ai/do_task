@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 
 import httpx
@@ -18,6 +19,14 @@ from app.providers.base import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_retry_after(e: APIStatusError) -> float:
+    raw = e.response.headers.get("Retry-After", "")
+    try:
+        return max(0.5, min(float(raw), 30.0))
+    except (ValueError, TypeError):
+        return 2.0
 
 
 def _map_status_error(e: APIStatusError) -> Failed:
@@ -50,7 +59,7 @@ class OpenAICompatProvider:
         self,
         base_url: str,
         api_key: str,
-        max_concurrency: int = 8,
+        max_concurrency: int = 15,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         kwargs: dict[str, object] = {"base_url": base_url, "api_key": api_key}
@@ -58,12 +67,24 @@ class OpenAICompatProvider:
             kwargs["http_client"] = http_client
         self._client = AsyncOpenAI(**kwargs)  # type: ignore[arg-type]
         self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._rate_limit_until = 0.0
+
+    async def _wait_for_rate_limit(self) -> None:
+        wait = self._rate_limit_until - time.monotonic()
+        if wait > 0:
+            logger.debug("Rate-limit backoff: %.1fs", wait)
+            await asyncio.sleep(wait)
+
+    def _set_rate_limit_backoff(self, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        self._rate_limit_until = max(self._rate_limit_until, deadline)
 
     async def stream(self, req: InferenceRequest) -> AsyncIterator[InferenceEvent]:
         messages: list[dict[str, str]] = [
             {"role": m.role, "content": m.content} for m in req.messages
         ]
 
+        await self._wait_for_rate_limit()
         async with self._semaphore:
             try:
                 finish_reason: str | None = None
@@ -107,6 +128,8 @@ class OpenAICompatProvider:
             except APIConnectionError as e:
                 yield Failed(category=ErrorCategory.upstream_error, retryable=True, message=str(e))
             except APIStatusError as e:
+                if e.status_code == 429:
+                    self._set_rate_limit_backoff(_parse_retry_after(e))
                 yield _map_status_error(e)
             except httpx.ReadTimeout as e:
                 yield Failed(category=ErrorCategory.timeout, retryable=True, message=str(e))

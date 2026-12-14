@@ -37,7 +37,9 @@ def test_invalid_json_is_not_schema_failure() -> None:
         reference_answer=REFERENCE,
     )
     assert result.error == "Invalid JSON"
-    assert result.scores == {}
+    assert result.scores["json_parse"] == 0
+    assert result.scores["schema_valid"] == 0
+    assert result.scores["reference_field_accuracy_percent"] == 0
 
 
 def test_missing_and_wrong_reference_fields_count_incorrect() -> None:

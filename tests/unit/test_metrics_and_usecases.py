@@ -222,6 +222,9 @@ def test_starter_dataset_covers_all_configured_usecases() -> None:
         "general",
         "summarise",
         "extract-json",
+        "code-generation",
+        "nl2sql",
+        "retrieval",
     }
     assert all(
         sum(
@@ -275,10 +278,9 @@ def test_usecase_loads_from_config() -> None:
     from app.registry.loader import load_registry
 
     reg = load_registry(Path("config"))
-    assert len(reg.usecases) == 3
-    assert "general" in reg.usecases
-    assert "summarise" in reg.usecases
-    assert "extract-json" in reg.usecases
+    assert len(reg.usecases) == 6
+    for uc_id in ("general", "summarise", "extract-json", "code-generation", "nl2sql", "retrieval"):
+        assert uc_id in reg.usecases
 
 
 def test_usecase_unknown_evaluator_rejected_via_loader(tmp_path: Path) -> None:
