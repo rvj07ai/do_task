@@ -184,7 +184,9 @@ async def _run_one_invocation(
                         )
                         return
                 else:
-                    # Stream ended without Done or Failed — treat as completed
+                    # A stream can end cleanly without content when an upstream
+                    # capacity slot closes before the first token. Retry it like
+                    # the provider's explicit retryable failure event.
                     if got_first_token:
                         invocation.total_ms = (time.monotonic() - t0) * 1000
                         invocation.status = "completed"
@@ -200,6 +202,17 @@ async def _run_one_invocation(
                             )
                         )
                     else:
+                        if retries < MAX_RETRIES:
+                            retries += 1
+                            delay = (2**retries) * 0.5 + random.uniform(0, 0.5)
+                            logger.info(
+                                "Retrying empty response for %s (attempt %d) after %.1fs",
+                                invocation.model_id,
+                                retries,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
                         invocation.status = "failed"
                         invocation.error_category = "upstream_error"
                         invocation.error_message = "Provider returned an empty response"

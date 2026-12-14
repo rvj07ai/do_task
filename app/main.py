@@ -175,9 +175,9 @@ async def get_config() -> JSONResponse:
                 }
                 for dataset in reg.datasets.values()
                 if dataset.id == uc.dataset_id
-                for example in [
-                    item for item in dataset.examples if item.usecase_id == uc.id
-                ][: dataset.max_examples_per_usecase]
+                for example in [item for item in dataset.examples if item.usecase_id == uc.id][
+                    : dataset.max_examples_per_usecase
+                ]
             ],
         }
         for uc in reg.usecases.values()
@@ -251,7 +251,7 @@ def _serialize_run(
     status: str,
     blind: bool = False,
     reference_schema: dict[str, Any] | None = None,
-    reference_answer: dict[str, Any] | None = None,
+    reference_answer: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": run_id,
@@ -311,7 +311,7 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
     enabled = reg.enabled_models()
 
     reference_schema: dict[str, Any] | None = None
-    reference_answer: dict[str, Any] | None = None
+    reference_answer: dict[str, Any] | str | None = None
     if body.usecase_id is not None:
         usecase = reg.usecases.get(body.usecase_id)
         if usecase is None:
@@ -328,7 +328,9 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
             # Reference checks are only valid while the user retains the exact example prompt.
             if body.prompt.strip() == example.prompt.strip():
                 reference_schema = example.json_schema
-                if isinstance(example.reference_answer, dict):
+                if isinstance(example.reference_answer, dict) or (
+                    body.usecase_id == "summarise" and isinstance(example.reference_answer, str)
+                ):
                     reference_answer = example.reference_answer
 
     if body.reference_answer is not None:
@@ -345,7 +347,7 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
                     "required": list(body.reference_answer.keys()),
                 }
         elif isinstance(body.reference_answer, str):
-            reference_answer = None  # string references stored but not used for field checks
+            reference_answer = body.reference_answer if body.usecase_id == "summarise" else None
 
     for mid in body.model_ids:
         if mid not in enabled or enabled[mid].judge_only:
@@ -485,7 +487,11 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
                                     model_id=invocation.get("model_id", ""),
                                     output=invocation.get("output_text", ""),
                                     schema=reference_schema,
-                                    reference_answer=reference_answer,
+                                    reference_answer=(
+                                        reference_answer
+                                        if isinstance(reference_answer, dict)
+                                        else None
+                                    ),
                                 ).model_dump()
                                 for invocation in run_record["invocations"]
                                 if invocation.get("status") == "completed"
@@ -778,7 +784,13 @@ async def evaluate_run(run_id: str, request: Request) -> JSONResponse:
             status_code=500,
         )
 
-    judge_model = reg.models.get(eval_cfg.judge_model_id)
+    if run.get("usecase_id") == "summarise":
+        evidence_mode = "reference" if run.get("reference_answer") else "source"
+        eval_cfg = eval_cfg.model_copy(
+            update={"rubric_version": f"{eval_cfg.rubric_version}-summary-v2-{evidence_mode}"}
+        )
+
+    judge_model = reg.models.get(eval_cfg.judge_model_id or "")
     if not judge_model:
         return JSONResponse(
             content={"error": f"Judge model {eval_cfg.judge_model_id} not found"},

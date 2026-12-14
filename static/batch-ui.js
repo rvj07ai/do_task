@@ -188,6 +188,26 @@ export function mountBatch({ getDraft, isSingleRunning }) {
     }
     html += "</tbody></table></div>";
 
+    if (!isJson && batch.criteria?.length) {
+      const criteria = batch.criteria;
+      html += '<h3 style="margin-top:20px">Quality criteria</h3>';
+      html += '<p class="decision-evidence-note">Each criterion is averaged across the common reviewed examples. ' +
+        'Quality = (' + criteria.join(" + ") + ') / ' + criteria.length + '.</p>';
+      html += '<div class="table-wrap"><table class="metrics-table"><thead><tr><th>Metric</th>';
+      for (const model of models) html += "<th>" + escape(model) + "</th>";
+      html += "</tr></thead><tbody>";
+      for (const criterion of criteria) {
+        html += '<tr><th>' + escape(criterion.replace(/_/g, " ")) + '</th>' +
+          rows.map(row => '<td>' + (row.criterion_means?.[criterion] == null ? "—" :
+            fmt(row.criterion_means[criterion], 1) + "/10") + "</td>").join("") + "</tr>";
+      }
+      const qualityCells = rows.map(row => "<td><strong>" +
+        (row.comparable_advisory_mean == null ? "—" : fmt(row.comparable_advisory_mean, 2) + "/10") +
+        "</strong></td>").join("");
+      html += "<tr><th>Quality</th>" + qualityCells +
+        "</tr></tbody></table></div>";
+    }
+
     // Per-example breakdown
     html += '<h3 style="margin-top:20px">Per-example breakdown</h3>';
     html += '<div class="table-wrap"><table class="metrics-table"><thead><tr><th>#</th><th>Example</th>';

@@ -67,6 +67,14 @@ export function aggregate(batch) {
     const costs = rows.map(r => r.invocation?.cost_usd).filter(number);
     const n = batch.children.length;
     const paired = children => children.map(c => c.run.invocations.find(i => i.model_id === model_id));
+    const criterionMeans = Object.fromEntries((batch.criteria || []).map(criterion => [
+      criterion,
+      mean(commonQuality.map(child => {
+        const inv = child.run.invocations.find(i => i.model_id === model_id);
+        const ev = child.run.evaluations.find(e => e.invocation_id === inv.id);
+        return ev?.scores?.[criterion];
+      }).filter(number)),
+    ]));
     let commonMatched = 0, commonExpected = 0;
     for (const child of commonQuality) {
       const inv = child.run.invocations.find(i => i.model_id === model_id);
@@ -82,6 +90,7 @@ export function aggregate(batch) {
       common_latency: commonLatency.length, common_cost: commonCost.length,
       comparable_field_percent: commonExpected ? 100 * commonMatched / commonExpected : null,
       comparable_advisory_mean: mean(paired(commonQuality).map(i => advisory.get(i.id)).filter(number)),
+      criterion_means: criterionMeans,
       comparable_latency: mean(paired(commonLatency).map(i => i.total_ms)),
       comparable_cost: commonCost.length ? paired(commonCost).reduce((sum, i) => sum + i.cost_usd, 0) : null,
       advisory_evaluated: successful.filter(r => advisory.has(r.invocation.id)).length,

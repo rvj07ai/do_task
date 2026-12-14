@@ -8,5 +8,5 @@ export async function concurrent(items, limit, work, stopped = () => false) {
     }
   }));
 }
-export const sampleConcurrency = 8;
-export const reviewConcurrency = 8;
+export const sampleConcurrency = 5;
+export const reviewConcurrency = 5;

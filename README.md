@@ -1,10 +1,18 @@
 # ModelLens
 
-ModelLens is a FastAPI application for comparing DigitalOcean Serverless Inference models on a real workload. It supports side-by-side responses, task-specific evaluation, and an evidence-based decision assistant.
+ModelLens helps users answer a simple but important question:
+
+> **Which model should I use for my workload?**
+
+It is a developer-facing proof of concept built on DigitalOcean Serverless Inference that lets users compare multiple LLMs on the same task, evaluate their responses using task-specific quality signals, and make an evidence-based model selection based on quality, latency, and cost.
 
 **Compare → Read responses → Evaluate → Decide**
 
-This repository is a developer-facing proof of concept. Starter datasets are smoke-test fixtures, not production benchmarks or universal model rankings.
+ModelLens supports both single-example exploration and lightweight dataset-level evaluation, so model selection is based on more than a one-off response.
+
+The current implementation includes side-by-side model responses, task-specific evaluation, deterministic checks for structured outputs, advisory LLM-based evaluation for open-ended tasks, and a decision assistant that ranks eligible models based on the user's objective.
+
+This repository is intentionally scoped as a proof of concept. The included starter datasets are small evaluation fixtures designed to demonstrate the workflow and architecture; they should not be interpreted as production benchmarks, statistically significant evaluations, or universal model rankings.
 
 ## Requirements
 
@@ -58,21 +66,27 @@ DigitalOcean App Platform remains a single-container deployment using the existi
 
 ## Product workflow
 
-The sidebar contains three use cases:
+Three use cases are currently available:
 
 | Use case | Purpose | Evaluation |
 |---|---|---|
 | General | General knowledge questions | Advisory rubric scores |
-| Summarise | Business and document summaries | Advisory rubric scores |
-| Extract JSON | Structured invoice-style extraction | Deterministic JSON checks, with optional advisory review |
+| Summarise | Business and document summaries | Advisory scores using source text and available reference summaries |
+| Extract JSON | Structured invoice-style extraction | Deterministic JSON parsing, schema compliance, and reference field accuracy |
 
-For each use case, choose a starter example, use Custom input, or choose the Platform dataset. Starter inputs preserve their reference data; custom input is editable. Platform dataset prompts remain visible while the dataset runs.
+Code Generation, NL2SQL, and Retrieval / RAG appear as coming-soon entries and are not selectable.
+
+1. Select General, Summarise, or Extract JSON.
+2. Choose a starter example for a single comparison, Custom input for your own prompt, or Platform dataset to evaluate up to 10 examples. Starter and platform inputs are read-only; Custom input is editable. For custom Extract JSON, supply the expected answer as a JSON object so the application can derive a schema and check extracted fields.
+3. Select the comparison models and choose what matters most: **Best answer**, **Faster replies**, or **Lower cost**.
+4. Click **Run evaluation**. Responses stream independently. General and Summarise then run the configured advisory judge, which adds provider calls and cost. Extract JSON uses local deterministic checks and does not run the advisory judge.
+5. Inspect Responses and Evaluation, then open Decision for the recommendation and its supporting evidence. For a single-example blind comparison, vote or reveal before reviewing model identities and decision evidence.
 
 The result area has the same three tabs in single-example and dataset modes:
 
 - **Responses** — model outputs; cards show total latency and cost.
-- **Evaluation** — quality evidence plus latency and cost. Single examples show direct measurements; datasets show aggregate quality, average latency, and total evaluation cost.
-- **Decision** — the only tab that recommends a model. It applies hard quality constraints first, then ranks eligible models using the selected objective and fixed internal tie-break rules. If evidence is incomplete or no model qualifies, it abstains.
+- **Evaluation** — quality evidence plus latency, cost, and coverage. Single examples show direct measurements; datasets compare quality on shared examples and show average latency and total cost over their respective shared sample sets.
+- **Decision** — the only tab that recommends a model. It checks comparable coverage, applies quality requirements, and ranks eligible models using the selected objective and fixed internal tie-break rules. Missing dataset evidence can be tolerated when coverage remains sufficient. Insufficient coverage or no qualifying model results in abstention; unresolved ties are reported explicitly.
 
 The separate Performance tab and top-level fastest/cheapest summary are not part of the current interface. Lower-level latency, token, usage, and cost data remain available to evaluation and decision logic where needed.
 
@@ -89,6 +103,11 @@ Cancellation stops scheduling and cancels all known active inference runs. Stopp
 review lets active reviews finish and prevents queued reviews from starting.
 Provider rate limits and existing retry/backoff still apply; concurrency does not
 increase the account's request quota.
+
+Before the first token, response generation retries retryable provider failures
+and empty streams up to two times with backoff. After a dataset stream completes,
+run state is read from the existing single-instance store. The current PoC expects
+a single App Platform instance for reliable live run state.
 
 The worker pool starts the next queued example whenever a slot becomes free.
 Results stay in dataset order even when requests finish in a different order.
@@ -117,10 +136,22 @@ Defaults live in `static/decision-policy.js`:
 
 - At least 80% common quality coverage; cost/latency objectives also require 80% coverage for their metric.
 - General and Summarise: average advisory quality at least 7/10.
-- Extract JSON: schema compliance at least 90% and common-example field accuracy at least 90%.
+- Extract JSON: schema compliance at least 80% and common-example field accuracy at least 80%.
 - Quality ties use cost then latency; cost ties use quality then latency; latency ties use quality then cost.
 
-Coverage is rounded up: three examples require three shared examples, five require four, and ten require eight. Quality uses average criterion scores for advisory tasks and micro-averaged reference field accuracy for JSON. Schema compliance uses all planned examples as its denominator, with missing responses separately shown in coverage.
+Coverage is rounded up: three examples require three shared examples, five require four, and ten require eight. For General and Summarise, the dataset quality shown in Evaluation is calculated as:
+
+```text
+Quality = (criterion 1 + criterion 2 + ... + criterion N) / N
+```
+
+Each criterion is first averaged over the common reviewed examples. The displayed Quality value is then the average of those criterion means. For example, Summarise uses:
+
+```text
+Quality = (Faithfulness + Coverage + Readability + Concision) / 4
+```
+
+Extract JSON uses micro-averaged reference field accuracy instead. Schema compliance uses all planned examples as its denominator, with missing responses separately shown in coverage.
 
 Dataset latency is the mean over shared measured samples. Total cost is the sum over shared cost samples, used consistently in Evaluation and Decision. This is explicitly labelled as common-sample cost, not the full bill; costs outside that subset remain in invocation records. Missing measurements remain unknown.
 
@@ -129,6 +160,16 @@ Invalid JSON and schema failures are negative quality evidence. Failed invocatio
 For a single example there is no smaller shared subset. The UI requests abstention if any selected model lacks a completed response, usable quality evidence, or the selected operational metric. Existing API callers retain their previous behavior unless they enable `require_common_evidence`.
 
 Empty or unparseable judge JSON receives one application-level retry. Transport exceptions are handled by the provider SDK's retry behavior and then reported as evaluation errors; the application does not guarantee one extra retry for every infrastructure failure.
+
+Summarisation evaluation uses an available reference summary as guidance for key-fact
+coverage. The source remains authoritative for faithfulness; equivalent wording is
+accepted, and readability/concision are assessed separately. The four criterion
+scores and their averaging formula are unchanged. References are stored with the
+run and sent only to the evaluator, never to candidate models. Editing a starter
+prompt invalidates its reference; custom summaries can supply their own reference.
+Without one, the judge evaluates against the source alone. Rubric versions distinguish
+the new reference-assisted and source-only paths from earlier evaluations; old runs
+without stored references remain source-only until rerun.
 
 ## Models
 

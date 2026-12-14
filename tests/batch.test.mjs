@@ -164,5 +164,9 @@ test("non-JSON batches require advisory evidence only for quality decisions", ()
       {invocation_id: child.run.invocations[1].id, scores: {faithfulness: 7, coverage: 7}},
     ];
   }
+  const rows = aggregate(batch);
+  assert.equal(rows[0].criterion_means.faithfulness, 8);
+  assert.equal(rows[1].criterion_means.coverage, 7);
+  assert.equal(rows[0].comparable_advisory_mean, 8);
   assert.equal(decide(batch, "quality").winners[0].model_id, "A");
 });

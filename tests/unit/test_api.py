@@ -42,6 +42,73 @@ async def test_healthz(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_summary_references_reach_judge_only_and_edits_invalidate(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import app.main as main_mod
+    from app.providers.base import Delta, Done
+
+    candidate_requests = []
+
+    class SummaryProvider:
+        async def stream(self, req):
+            candidate_requests.append(req)
+            yield Delta(text="A concise summary.")
+            yield Done(finish_reason="stop")
+
+    scores = dict.fromkeys(["faithfulness", "coverage", "readability", "concision"], 8)
+    create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(scores)))]
+        )
+    )
+    judge_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(main_mod, "build_provider_for_model", lambda *a, **k: SummaryProvider())
+    monkeypatch.setattr(main_mod, "AsyncOpenAI", lambda **kwargs: judge_client)
+    examples = [
+        e
+        for e in main_mod.get_registry().datasets["starter"].examples
+        if e.usecase_id == "summarise"
+    ][:10]
+    for example, edited in [(e, False) for e in examples] + [(examples[0], True)]:
+        prompt = example.prompt.strip() + (" edited" if edited else "")
+        response = await client.post(
+            "/api/runs",
+            json={
+                "model_ids": ["fake-fast", "fake-slow"],
+                "usecase_id": "summarise",
+                "dataset_id": "starter",
+                "example_id": example.id,
+                "prompt": prompt,
+            },
+        )
+        assert response.status_code == 200
+        first_data = next(
+            line[6:] for line in response.text.splitlines() if line.startswith("data: ")
+        )
+        run_id = json.loads(first_data)["run_id"]
+        run = (await client.get(f"/api/runs/{run_id}")).json()
+        assert run["reference_answer"] == (None if edited else example.reference_answer)
+        evaluation = (await client.post(f"/api/runs/{run_id}/evaluate")).json()
+        assert evaluation["evaluator_version"].endswith("source" if edited else "reference")
+        for ev in evaluation["evaluations"]:
+            assert ev["details"]["reference_used"] is (not edited)
+            assert ev["scores"] == scores
+        judge_prompt = create.call_args.kwargs["messages"][1]["content"]
+        assert ("## Reference summary (evaluation only)" in judge_prompt) is (not edited)
+        if not edited:
+            assert json.dumps(example.reference_answer, ensure_ascii=False) in judge_prompt
+        for req in candidate_requests[-2:]:
+            assert [m.content for m in req.messages] == [prompt]
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("_setup_app")
 async def test_get_config(client: AsyncClient) -> None:
     resp = await client.get("/api/config")
@@ -71,7 +138,9 @@ async def test_get_config(client: AsyncClient) -> None:
     }
     for item in data["usecases"]:
         expected = 10 if item.get("dataset_id") else 0
-        assert len(item["examples"]) == expected, f"{item['id']} examples: {len(item['examples'])} != {expected}"
+        assert len(item["examples"]) == expected, (
+            f"{item['id']} examples: {len(item['examples'])} != {expected}"
+        )
 
 
 @pytest.mark.asyncio

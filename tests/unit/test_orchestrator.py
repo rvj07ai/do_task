@@ -79,6 +79,24 @@ class EmptyProvider:
         return []
 
 
+class EmptyThenSucceedProvider:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.inner = FakeProvider(ttft_ms=1, tokens_per_s=200, num_tokens=2)
+
+    async def stream(self, req: InferenceRequest) -> AsyncIterator[InferenceEvent]:
+        self.calls += 1
+        if self.calls == 1:
+            if False:
+                yield Done(finish_reason="stop")
+            return
+        async for event in self.inner.stream(req):
+            yield event
+
+    async def list_models(self) -> list[str]:
+        return []
+
+
 def _model_cfg(model_id: str) -> ModelConfig:
     return ModelConfig(
         id=model_id,
@@ -305,6 +323,22 @@ async def test_empty_provider_response_is_explicit_failure() -> None:
     assert len(failed) == 1
     assert "empty response" in failed[0].message.lower()
     assert next(e for e in events if isinstance(e, ComparisonCompleted)).status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_empty_provider_response_retries_before_failing() -> None:
+    provider = EmptyThenSucceedProvider()
+    invocation = _make_invocation("empty-then-good", provider)  # type: ignore[arg-type]
+    queue = await run_comparison(
+        "run-empty-retry", [invocation], {"empty-then-good": _inference_req()}, 30.0
+    )
+    events = await _drain(queue)
+    assert provider.calls == 2
+    assert any(isinstance(event, InvocationCompleted) for event in events)
+    assert (
+        next(event for event in events if isinstance(event, ComparisonCompleted)).status
+        == "completed"
+    )
 
 
 def test_event_serialization() -> None:

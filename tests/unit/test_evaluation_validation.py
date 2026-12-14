@@ -179,7 +179,9 @@ async def test_real_dataset_evidence_pipeline(usecase: str, scenario: str) -> No
     if scenario == "two_reviews_missing" and usecase == "extract-json":
         # Missing deterministic results reduce schema evidence to 8/10.
         assert rows[1]["schema_percent"] == 80
-        assert all(d["winners"] == ["A"] for d in decisions.values())
+        assert decisions["quality"]["winners"] == ["B"]
+        assert decisions["cost"]["winners"] == ["B"]
+        assert decisions["latency"]["winners"] == ["A"]
         return
     assert decisions["cost"]["winners"] == ["B"]
     assert decisions["latency"]["winners"] == ["A"]
@@ -264,9 +266,7 @@ async def test_json_negative_evidence_thresholds(failures: int, failure: str) ->
         100 * (expected_fields - lost) / expected_fields
     )
     assert row["schema_percent"] == (100 if failure == "wrong_value" else 100 - failures * 10)
-    assert result["decisions"]["cost"]["winners"] == (
-        ["A"] if failures == 2 and failure != "wrong_value" else ["B"]
-    )
+    assert result["decisions"]["cost"]["winners"] == ["B"]
 
 
 @pytest.mark.asyncio
