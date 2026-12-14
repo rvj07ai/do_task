@@ -88,8 +88,6 @@ The result area has the same three tabs in single-example and dataset modes:
 - **Evaluation** — quality evidence plus latency, cost, and coverage. Single examples show direct measurements; datasets compare quality on shared examples and show average latency and total cost over their respective shared sample sets.
 - **Decision** — the only tab that recommends a model. It checks comparable coverage, applies quality requirements, and ranks eligible models using the selected objective and fixed internal tie-break rules. Missing dataset evidence can be tolerated when coverage remains sufficient. Insufficient coverage or no qualifying model results in abstention; unresolved ties are reported explicitly.
 
-The separate Performance tab and top-level fastest/cheapest summary are not part of the current interface. Lower-level latency, token, usage, and cost data remain available to evaluation and decision logic where needed.
-
 ## Dataset evaluation
 
 Platform datasets contain up to 10 hand-authored examples per use case. They exercise the end-to-end flow locally; they do not establish statistically representative quality claims.
