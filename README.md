@@ -212,5 +212,4 @@ tests/integration/     Live API tests (opt-in via make test-live)
 - **Advisory scores are not verified correctness.** The LLM judge provides rubric-based opinions, not ground truth. Deterministic checks (Extract JSON) are objective.
 
 ## License
-
-DigitalOcean take-home PoC — not for redistribution.
+not for distribution
