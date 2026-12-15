@@ -219,6 +219,8 @@ tempCodeRunnerFile.py
 *.jpg
 *.jpeg
 *.gif
+!images/
+!images/*
 *.ico
 *.woff
 *.woff2
