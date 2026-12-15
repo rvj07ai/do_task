@@ -328,9 +328,7 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
             # Reference checks are only valid while the user retains the exact example prompt.
             if body.prompt.strip() == example.prompt.strip():
                 reference_schema = example.json_schema
-                if isinstance(example.reference_answer, dict) or (
-                    body.usecase_id == "summarise" and isinstance(example.reference_answer, str)
-                ):
+                if example.reference_answer is not None:
                     reference_answer = example.reference_answer
 
     if body.reference_answer is not None:
@@ -347,7 +345,7 @@ async def create_run(body: RunRequest, request: Request) -> StreamingResponse:
                     "required": list(body.reference_answer.keys()),
                 }
         elif isinstance(body.reference_answer, str):
-            reference_answer = body.reference_answer if body.usecase_id == "summarise" else None
+            reference_answer = body.reference_answer
 
     for mid in body.model_ids:
         if mid not in enabled or enabled[mid].judge_only:

@@ -18,6 +18,7 @@ This repository is intentionally scoped as a proof of concept. The included star
 
 - Python 3.12
 - Poetry
+- Node.js (for evaluation validation tests; not required at runtime)
 - A DigitalOcean Model Access Key for live inference
 - Docker is optional
 
@@ -70,8 +71,8 @@ Three use cases are currently available:
 
 | Use case | Purpose | Evaluation |
 |---|---|---|
-| General | General knowledge questions | Advisory rubric scores |
-| Summarise | Business and document summaries | Advisory scores using source text and available reference summaries |
+| General | General knowledge questions | Advisory rubric scores, reference-guided when available |
+| Summarise | Business and document summaries | Advisory scores using source text and reference summaries |
 | Extract JSON | Structured invoice-style extraction | Deterministic JSON parsing, schema compliance, and reference field accuracy |
 
 Code Generation, NL2SQL, and Retrieval / RAG appear as coming-soon entries and are not selectable.
@@ -79,7 +80,7 @@ Code Generation, NL2SQL, and Retrieval / RAG appear as coming-soon entries and a
 1. Select General, Summarise, or Extract JSON.
 2. Choose a starter example for a single comparison, Custom input for your own prompt, or Platform dataset to evaluate up to 10 examples. Starter and platform inputs are read-only; Custom input is editable. For custom Extract JSON, supply the expected answer as a JSON object so the application can derive a schema and check extracted fields.
 3. Select the comparison models and choose what matters most: **Best answer**, **Faster replies**, or **Lower cost**.
-4. Click **Run evaluation**. Responses stream independently. General and Summarise then run the configured advisory judge, which adds provider calls and cost. Extract JSON uses local deterministic checks and does not run the advisory judge.
+4. Click **Compare & evaluate**. Responses stream independently. General and Summarise then run the configured advisory judge, which adds provider calls and cost. Extract JSON uses local deterministic checks and does not run the advisory judge.
 5. Inspect Responses and Evaluation, then open Decision for the recommendation and its supporting evidence. For a single-example blind comparison, vote or reveal before reviewing model identities and decision evidence.
 
 The result area has the same three tabs in single-example and dataset modes:
@@ -90,7 +91,7 @@ The result area has the same three tabs in single-example and dataset modes:
 
 ## Dataset evaluation
 
-Platform datasets contain up to 10 hand-authored examples per use case. They exercise the end-to-end flow locally; they do not establish statistically representative quality claims.
+Platform datasets contain 20 hand-authored examples per active use case (60 total), of which up to 10 are used per evaluation run. They exercise the end-to-end flow locally; they do not establish statistically representative quality claims.
 
 Dataset execution runs up to five examples concurrently, with the selected models
 running in parallel within each example (up to 15 inference calls with three models).
@@ -159,15 +160,38 @@ For a single example there is no smaller shared subset. The UI requests abstenti
 
 Empty or unparseable judge JSON receives one application-level retry. Transport exceptions are handled by the provider SDK's retry behavior and then reported as evaluation errors; the application does not guarantee one extra retry for every infrastructure failure.
 
-Summarisation evaluation uses an available reference summary as guidance for key-fact
-coverage. The source remains authoritative for faithfulness; equivalent wording is
-accepted, and readability/concision are assessed separately. The four criterion
-scores and their averaging formula are unchanged. References are stored with the
-run and sent only to the evaluator, never to candidate models. Editing a starter
-prompt invalidates its reference; custom summaries can supply their own reference.
-Without one, the judge evaluates against the source alone. Rubric versions distinguish
-the new reference-assisted and source-only paths from earlier evaluations; old runs
-without stored references remain source-only until rerun.
+### Reference-guided evaluation
+
+All active use cases include reference answers in their starter datasets. When a
+reference is available, it is passed to the advisory judge as evaluation guidance —
+the judge uses it to check key-fact coverage and correctness, but accepts equivalent
+wording and valid information beyond the reference. The reference is never sent to
+candidate models.
+
+For Summarise, the source text remains authoritative for faithfulness; the reference
+guides coverage. For General, the reference provides expected key facts that the
+judge checks against. For Extract JSON, references are used deterministically (field
+accuracy), not by the advisory judge.
+
+Editing a starter prompt invalidates its reference; custom input can supply its own.
+Without a reference, the judge evaluates on rubric criteria alone. Rubric versions
+distinguish reference-assisted and source-only evaluation paths; old runs without
+stored references remain source-only until rerun.
+
+### Methodology explainer
+
+Both single-run and dataset evaluation views include a collapsible "How scores are
+calculated" section that explains each metric inline. The key metrics:
+
+- **Advisory quality** (General, Summarise) — an LLM judge scores each response on use-case-specific criteria (1–10 scale). Scores are advisory: they reflect a single judge model's assessment, not verified correctness.
+- **Valid JSON / Schema compliance / Field accuracy** (Extract JSON) — deterministic checks: strict JSON parse, schema match against expected structure, micro-averaged field accuracy across all examples.
+- **Quality gate** — the Decision tab requires minimum thresholds before recommending a model (advisory mean ≥ 7/10, or schema ≥ 80% and field accuracy ≥ 80%).
+- **Common evidence** — models are compared only on examples where all models have results, ensuring apples-to-apples comparison.
+- **Coverage threshold** — at least 80% of planned examples must have comparable evidence before a recommendation is made.
+- **Latency** — total wall-clock time from request start to final token (via `time.monotonic()`).
+- **Cost** — prompt tokens × input price + completion tokens × output price, using the price snapshot stored on each invocation.
+
+For General and Summarise dataset evaluations, a note indicates when ground truth references are available. Evaluation works with or without ground truth for these use cases.
 
 ## Models
 
@@ -189,6 +213,7 @@ These models are available for comparison:
 | GET | `/api/models` | Public comparison model catalog |
 | POST | `/api/runs` | Start a comparison and receive the SSE stream |
 | GET | `/api/runs/{id}` | Read a run and its invocations |
+| GET | `/api/runs?cursor=` | History list, newest first |
 | POST | `/api/runs/{id}/cancel` | Cancel a running comparison |
 | POST | `/api/invocations/{id}/retry` | Retry an eligible failed invocation |
 | POST | `/api/runs/{id}/vote` | Save a blind-comparison vote |
@@ -223,10 +248,8 @@ workers, and stopping the queue after transport uncertainty.
 These are offline correctness checks; they do not establish live-provider reliability
 or judge agreement with human reviewers.
 
-Latest offline verification after the concurrency change: 232 Python tests and
-15 JavaScript tests passed. Ruff checks and application mypy checks passed.
-Repository-wide formatting still reports five pre-existing files requiring formatting.
-No live-provider or manual browser testing was performed in this verification run.
+Latest offline verification: 225 Python unit tests and 15 JavaScript tests passed.
+Ruff checks and application mypy checks passed.
 
 ```bash
 make test         # offline tests
@@ -269,7 +292,7 @@ The application uses Python asyncio, the OpenAI-compatible DigitalOcean provider
 ## Limitations
 
 - Starter datasets are small, hand-authored smoke fixtures and do not prove model superiority.
-- Advisory judge scores are rubric-based opinions, not ground truth.
+- Advisory judge scores are rubric-based opinions. Reference answers improve evaluation guidance but do not make scores deterministic.
 - JSON deterministic checks apply only when a compatible reference schema and expected values are supplied.
 - Costs use provider-reported usage and configured price snapshots; retries, judge calls, and infrastructure are separate.
 - Local JSONL storage is intended for this proof of concept. App Platform storage is ephemeral.

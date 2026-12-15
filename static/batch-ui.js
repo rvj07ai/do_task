@@ -167,6 +167,9 @@ export function mountBatch({ getDraft, isSingleRunning }) {
   function renderEvaluationTable(body, rows, models, isJson, advisory) {
     const judgeName = document.getElementById("judge-model-label")?.textContent || "AI judge";
     let html = '<h3>Evaluation Summary</h3>';
+    if (batch.usecase_id === "general" || batch.usecase_id === "summarise") {
+      html += '<p class="ground-truth-note">Ground truth available for this dataset. Evaluation still works without ground truth for this use case.</p>';
+    }
     if (!isJson) html += '<p class="decision-evidence-note">Evaluated by ' + escape(judgeName) + '. Scores are advisory.</p>';
     html += '<div class="table-wrap"><table class="metrics-table"><thead><tr><th>Model</th><th>Response coverage</th><th>Common quality examples</th>';
     if (isJson) {
@@ -247,6 +250,22 @@ export function mountBatch({ getDraft, isSingleRunning }) {
 
     html += '<p class="batch-note">Average latency and total cost are supporting workload signals. ' +
       (isJson ? "JSON quality metrics are deterministic; unknown usage remains unknown." : "Advisory rubric: " + escape((batch.criteria || []).join(", ")) + ". Scores are advisory, not verified correctness. " + escape(judgeStatus)) + "</p>";
+
+    html += '<details class="methodology-section"><summary>How scores are calculated</summary><div class="methodology-body">';
+    if (isJson) {
+      html += "<p><strong>Valid JSON</strong> — each response is strictly parsed as JSON. Markdown fences or extra prose cause a fail.</p>";
+      html += "<p><strong>Schema compliance</strong> — valid JSON outputs are checked against the expected JSON schema (required fields, correct types). Rate = schema-valid outputs ÷ planned examples.</p>";
+      html += "<p><strong>Field accuracy</strong> — micro-averaged across all examples: total correctly matched reference fields ÷ total expected reference fields. Invalid JSON counts all expected fields as unmatched.</p>";
+      html += "<p><strong>Quality gate</strong> — the Decision tab requires at least " + policy.schema + "% schema compliance and " + policy.fields + "% field accuracy. Models below are excluded from recommendation.</p>";
+    } else {
+      html += "<p><strong>Advisory quality</strong> — an LLM judge (" + escape(judgeName) + ") scores each response on " + (batch.criteria || []).length + " criteria (1–10 each): " + escape((batch.criteria || []).join(", ")) + ". The quality score is the average of all criteria.</p>";
+      html += "<p><strong>Quality gate</strong> — the Decision tab requires an average score of at least " + minReview + "/10. Models below are excluded.</p>";
+    }
+    html += "<p><strong>Common evidence</strong> — models are compared only on examples where all models have results (responses, evaluations, cost, or latency). This ensures fair comparison across the same workload.</p>";
+    html += "<p><strong>Coverage threshold</strong> — at least " + Math.round(policy.coverage * 100) + "% of planned examples must have comparable evidence. Below this, the system abstains rather than recommending from too few data points.</p>";
+    html += "<p><strong>Latency</strong> — mean total response time across common completed examples.</p>";
+    html += "<p><strong>Cost</strong> — total inference cost (prompt + completion tokens × model price) across common examples. Judge costs are not included.</p>";
+    html += "</div></details>";
 
     body.innerHTML = html;
 

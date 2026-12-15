@@ -593,7 +593,20 @@ function evaluationMetricsTable(evaluations) {
   if (runJson && !scoreKeys.length) {
     html += `<tr><td colspan="${headings.length + 1}" class="field-help">Deterministic JSON quality checks are unavailable for custom input without a reference schema. Latency and cost are still shown.</td></tr>`;
   }
-  return html + `</tbody></table></div>` + errorSummary + `<p class="field-help">Single-example values are direct measurements from this run. The Decision tab may average the quality criteria only to rank the models.</p>`;
+  let methodology = `<details class="methodology-section"><summary>How scores are calculated</summary><div class="methodology-body">`;
+  if (runJson) {
+    methodology += `<p><strong>Valid JSON</strong> — the response is strictly parsed as JSON. Markdown fences or extra prose cause a fail.</p>`;
+    methodology += `<p><strong>Schema compliance</strong> — valid JSON is checked against the expected schema (required fields, correct types).</p>`;
+    methodology += `<p><strong>Field accuracy</strong> — correctly matched reference fields ÷ total expected reference fields.</p>`;
+  } else {
+    const judgeName = document.getElementById("judge-model-label")?.textContent || "AI judge";
+    methodology += `<p><strong>Quality scores</strong> — an LLM judge (${escapeHtml(judgeName)}) scores the response on each criterion (1–10). The overall quality is the average of all criteria.</p>`;
+    methodology += `<p><strong>Scores are advisory</strong> — they reflect a single judge model's assessment, not verified correctness.</p>`;
+  }
+  methodology += `<p><strong>Latency</strong> — total time from request start to final token, measured with a monotonic clock.</p>`;
+  methodology += `<p><strong>Cost</strong> — prompt tokens × input price + completion tokens × output price, using provider-reported usage. Not a billing quote.</p>`;
+  methodology += `</div></details>`;
+  return html + `</tbody></table></div>` + errorSummary + methodology;
 }
 
 async function runDecision(open = true) {

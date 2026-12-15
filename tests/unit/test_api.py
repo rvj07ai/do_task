@@ -101,11 +101,69 @@ async def test_summary_references_reach_judge_only_and_edits_invalidate(
             assert ev["details"]["reference_used"] is (not edited)
             assert ev["scores"] == scores
         judge_prompt = create.call_args.kwargs["messages"][1]["content"]
-        assert ("## Reference summary (evaluation only)" in judge_prompt) is (not edited)
+        assert ("## Reference answer (evaluation only)" in judge_prompt) is (not edited)
         if not edited:
             assert json.dumps(example.reference_answer, ensure_ascii=False) in judge_prompt
         for req in candidate_requests[-2:]:
             assert [m.content for m in req.messages] == [prompt]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_setup_app")
+async def test_general_references_reach_judge(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """General use case passes reference answers to the judge when available."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import app.main as main_mod
+    from app.providers.base import Delta, Done
+
+    class FakeProvider:
+        async def stream(self, req):
+            yield Delta(text="An explanation.")
+            yield Done(finish_reason="stop")
+
+    scores = dict.fromkeys(
+        ["helpfulness", "correctness", "instruction_following", "concision"], 8
+    )
+    create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(scores)))]
+        )
+    )
+    judge_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(main_mod, "build_provider_for_model", lambda *a, **k: FakeProvider())
+    monkeypatch.setattr(main_mod, "AsyncOpenAI", lambda **kwargs: judge_client)
+    example = next(
+        e
+        for e in main_mod.get_registry().datasets["starter"].examples
+        if e.usecase_id == "general"
+    )
+    response = await client.post(
+        "/api/runs",
+        json={
+            "model_ids": ["fake-fast", "fake-slow"],
+            "usecase_id": "general",
+            "dataset_id": "starter",
+            "example_id": example.id,
+            "prompt": example.prompt,
+        },
+    )
+    assert response.status_code == 200
+    first_data = next(
+        line[6:] for line in response.text.splitlines() if line.startswith("data: ")
+    )
+    run_id = json.loads(first_data)["run_id"]
+    await client.post(f"/api/runs/{run_id}/evaluate")
+    judge_prompt = create.call_args.kwargs["messages"][1]["content"]
+    assert "## Reference answer (evaluation only)" in judge_prompt
+    assert json.dumps(example.reference_answer, ensure_ascii=False) in judge_prompt
+    assert "## Evaluation guidance" in judge_prompt
 
 
 @pytest.mark.asyncio
