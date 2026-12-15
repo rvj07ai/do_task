@@ -1,5 +1,11 @@
 # ModelLens
 
+<p align="center">
+  <picture>
+    <img src="images/product_image.jpg" alt="ModelLens" width="900" style="border-radius:8px; box-shadow:0 4px 24px rgba(0,0,0,0.15);">
+  </picture>
+</p>
+
 ModelLens helps users answer a simple but important question:
 
 > **Which model should I use for my workload?**
